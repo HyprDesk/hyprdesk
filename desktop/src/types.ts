@@ -54,6 +54,8 @@ export type SavedTile = {
   // la identidad del agente: sin esto, al reabrir el workspace revivía sin persona ni skills.
   persona?: string; model?: string; effort?: string; task?: string; skills?: string[]; profileId?: string;
 };
+// `profiles` es SOLO lectura legacy: los perfiles ahora viven por carpeta (load/save_profiles) y ya
+// no se escriben acá; se conserva para migrar el state viejo la primera vez que se abre el workspace.
 export type SavedState = { id: string; name: string; routerWidth: number; tiles: SavedTile[]; profiles?: Profile[] };
 export type Stage = "workspaces" | "ide";
 export type TileStatus = "working" | "idle" | "exited";
@@ -70,5 +72,5 @@ export type WsSession = {
   maxId: string | null;
   needsRouter: boolean; // workspace nuevo sin router → mostramos el selector en el panel principal
   launchError: string | null;
-  profiles: Profile[]; // perfiles de agentes de este workspace
+  profiles: Profile[]; // perfiles de la CARPETA (compartidos entre sesiones; persisten vía save_profiles)
 };
