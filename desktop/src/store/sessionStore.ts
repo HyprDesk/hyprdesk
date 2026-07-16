@@ -8,7 +8,8 @@ import { HOSTS, MAX_TILES, identityOf, savedStateOf, tileFromLaunch } from "./se
 import { useUiStore } from "./uiStore";
 
 // Revive una sesión guardada: relanza router + workers con --resume, recrea tiles de archivo/navegador.
-async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState): Promise<WsSession> {
+// `profiles` viene resuelto de afuera (store por carpeta, ya migrado si hacía falta).
+async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState, profiles: Profile[]): Promise<WsSession> {
   const next: Term[] = [];
   let rId: string | null = null;
   let err: string | null = null;
@@ -17,7 +18,7 @@ async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState): Pro
   if (routerTile) {
     try {
       const r = await invoke<AgentLaunch>("router_launch", {
-        engine: routerTile.engine || "claude", cwd: meta.folder, resumeSession: routerTile.sessionId,
+        engine: routerTile.engine || "claude", cwd: meta.folder, session: meta.session ?? "", resumeSession: routerTile.sessionId,
       });
       next.push(tileFromLaunch(r, "router", routerTile.title || `router · ${routerTile.engine}`));
       rId = r.agentId;
@@ -52,8 +53,14 @@ async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState): Pro
   return {
     meta, terms: next, routerId: rId, activeId: rId || next[0]?.id || "",
     routerWidth: saved.routerWidth || 50, maxId: null, needsRouter: !routerTile, launchError: err,
-    profiles: saved.profiles ?? [],
+    profiles,
   };
+}
+
+// Write-through de los perfiles de la carpeta. Last-write-wins entre sesiones simultáneas del mismo
+// folder: aceptado a propósito (editar perfiles desde dos sesiones a la vez es un caso marginal).
+function persistProfiles(folder: string, profiles: Profile[]) {
+  invoke("save_profiles", { folder, profiles: JSON.stringify(profiles) }).catch(() => {});
 }
 
 type SessionState = {
@@ -61,6 +68,8 @@ type SessionState = {
   sessions: WsSession[];
   currentId: string | null;
   closing: string[];
+  // Claveado por FOLDER a propósito: los previews son dev-servers de la carpeta, así que
+  // compartirlos entre las N sesiones del mismo folder es lo correcto (no clavear por id de sesión).
   previewsByWs: Record<string, string[]>;
 
   current: () => WsSession | null;
@@ -121,19 +130,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     await invoke("touch_workspace", { id: meta.id }).catch(() => {});
     let saved: SavedState | null = null;
     try {
-      const s = await invoke<string | null>("load_workspace", { folder: meta.folder });
+      const s = await invoke<string | null>("load_workspace", { folder: meta.folder, session: meta.session ?? "" });
       saved = s ? JSON.parse(s) : null;
     } catch { /* sin estado */ }
+    // Perfiles: viven por CARPETA (compartidos entre sesiones). Migración lazy: si el store por-carpeta
+    // no existe todavía pero el state viejo de esta sesión traía profiles, se siembra con esos.
+    let profiles: Profile[] = [];
+    try {
+      const p = await invoke<string | null>("load_profiles", { folder: meta.folder });
+      if (p) {
+        profiles = JSON.parse(p);
+      } else if (saved?.profiles?.length) {
+        profiles = saved.profiles;
+        persistProfiles(meta.folder, profiles);
+      }
+    } catch { /* sin perfiles */ }
     const session: WsSession = (saved && saved.tiles?.length)
-      ? await buildRestoredSession(meta, saved)
-      : { meta, terms: [], routerId: null, activeId: "", routerWidth: 50, maxId: null, needsRouter: true, launchError: null, profiles: saved?.profiles ?? [] };
+      ? await buildRestoredSession(meta, saved, profiles)
+      : { meta, terms: [], routerId: null, activeId: "", routerWidth: 50, maxId: null, needsRouter: true, launchError: null, profiles };
     set((st) => ({ sessions: [...st.sessions.filter((s) => s.meta.id !== meta.id), session], currentId: meta.id, stage: "ide" }));
   },
 
   closeWorkspace: async (wsId) => {
     const s = get().sessions.find((x) => x.meta.id === wsId);
     if (s && !s.needsRouter) {
-      await invoke("save_workspace", { folder: s.meta.folder, state: JSON.stringify(savedStateOf(s)) }).catch(() => {});
+      await invoke("save_workspace", { folder: s.meta.folder, session: s.meta.session ?? "", state: JSON.stringify(savedStateOf(s)) }).catch(() => {});
     }
     const rest = get().sessions.filter((x) => x.meta.id !== wsId);
     const nextCurrent = get().currentId === wsId ? (rest[0]?.meta.id ?? null) : get().currentId;
@@ -144,7 +165,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const cur = get().sessions.find((s) => s.meta.id === get().currentId);
     if (!cur) return;
     try {
-      const r = await invoke<AgentLaunch>("router_launch", { engine, cwd: cur.meta.folder, resumeSession: null });
+      const r = await invoke<AgentLaunch>("router_launch", { engine, cwd: cur.meta.folder, session: cur.meta.session ?? "", resumeSession: null });
       get().updateSession(cur.meta.id, (s) => ({
         ...s, terms: [tileFromLaunch(r, "router", `router · ${engine}`)],
         routerId: r.agentId, activeId: r.agentId, needsRouter: false, launchError: null,
@@ -217,19 +238,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     closing: st.closing.filter((x) => x !== id),
   })),
 
-  saveProfile: (profile) => get().updateCurrent((s) => {
-    const exists = s.profiles.some((p) => p.id === profile.id);
-    const profiles = exists ? s.profiles.map((p) => (p.id === profile.id ? profile : p)) : [...s.profiles, profile];
-    return { ...s, profiles };
-  }),
+  // Las mutaciones de perfiles actualizan el estado en memoria Y persisten al store por-carpeta
+  // (write-through): así las otras sesiones del mismo folder los ven al reabrirse.
+  saveProfile: (profile) => {
+    const cur = get().current();
+    if (!cur) return;
+    const exists = cur.profiles.some((p) => p.id === profile.id);
+    const profiles = exists ? cur.profiles.map((p) => (p.id === profile.id ? profile : p)) : [...cur.profiles, profile];
+    get().updateCurrent((s) => ({ ...s, profiles }));
+    persistProfiles(cur.meta.folder, profiles);
+  },
 
-  deleteProfile: (id) => get().updateCurrent((s) => ({ ...s, profiles: s.profiles.filter((p) => p.id !== id) })),
+  deleteProfile: (id) => {
+    const cur = get().current();
+    if (!cur) return;
+    const profiles = cur.profiles.filter((p) => p.id !== id);
+    get().updateCurrent((s) => ({ ...s, profiles }));
+    persistProfiles(cur.meta.folder, profiles);
+  },
 
   // Un agente que diseñó el router se vuelve un perfil TUYO, reusable. El tile queda VINCULADO al
   // perfil nuevo (profileId): si no, seguiría apareciendo como "del router" y lo verías dos veces.
-  saveAgentAsProfile: (tileId) => get().updateCurrent((s) => {
-    const t = s.terms.find((x) => x.id === tileId);
-    if (!t) return s;
+  saveAgentAsProfile: (tileId) => {
+    const cur = get().current();
+    const t = cur?.terms.find((x) => x.id === tileId);
+    if (!cur || !t) return;
     const profile: Profile = {
       id: crypto.randomUUID(),
       name: t.name || t.title,
@@ -239,12 +272,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       color: t.color || "#5f819b",
       skills: t.skills,
     };
-    return {
+    const profiles = [...cur.profiles, profile];
+    get().updateCurrent((s) => ({
       ...s,
-      profiles: [...s.profiles, profile],
+      profiles,
       terms: s.terms.map((x) => (x.id === tileId ? { ...x, profileId: profile.id } : x)),
-    };
-  }),
+    }));
+    persistProfiles(cur.meta.folder, profiles);
+  },
 
   mergeWorker: async (id) => {
     const setToast = useUiStore.getState().setToast;
@@ -294,7 +329,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     try {
       if (t.role === "router") {
         const r = await invoke<AgentLaunch>("router_launch", {
-          engine: t.engine || "claude", cwd: cur.meta.folder, resumeSession: t.sessionId,
+          engine: t.engine || "claude", cwd: cur.meta.folder, session: cur.meta.session ?? "", resumeSession: t.sessionId,
         });
         const nt = tileFromLaunch(r, "router", t.title);
         nt.gen = (t.gen ?? 0) + 1;

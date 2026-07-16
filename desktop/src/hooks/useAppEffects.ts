@@ -33,7 +33,7 @@ export function useAppEffects() {
     const t = setTimeout(() => {
       for (const s of useSessionStore.getState().sessions) {
         if (s.needsRouter) continue;
-        invoke("save_workspace", { folder: s.meta.folder, state: JSON.stringify(savedStateOf(s)) }).catch(() => {});
+        invoke("save_workspace", { folder: s.meta.folder, session: s.meta.session ?? "", state: JSON.stringify(savedStateOf(s)) }).catch(() => {});
       }
     }, 500);
     return () => clearTimeout(t);

@@ -43,7 +43,7 @@ export function savedStateOf(s: WsSession): SavedState {
         // identidad: sin esto el agente revive sin persona ni skills (era AgentOpts::default()).
         persona: x.persona, model: x.model, effort: x.effort, task: x.task, skills: x.skills, profileId: x.profileId,
       })),
-    profiles: s.profiles,
+    // profiles ya NO se escribe: viven por carpeta (save_profiles), no en el state por-sesión.
   };
 }
 

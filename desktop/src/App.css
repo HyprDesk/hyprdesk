@@ -676,6 +676,8 @@ body::before {
 .welcome__item-icon { color: var(--muted); flex: 0 0 auto; display: inline-flex; }
 .welcome__item-name { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .welcome__ext { flex: 0 0 auto; font: 9px var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 2px 5px; }
+/* chip: este item comparte carpeta con otra sesión (el nombre ya distingue "X · 2") */
+.welcome__shared { flex: 0 0 auto; display: inline-flex; align-items: center; color: var(--faint); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 2px 4px; }
 .welcome__item-meta { margin-left: auto; font: 11px var(--font-mono); color: var(--faint); white-space: nowrap; flex: 0 0 auto; }
 .welcome__rename {
   flex: 1; margin: 5px 8px; background: var(--bg); color: var(--text);
@@ -786,6 +788,8 @@ button.sb-chip:hover { background: var(--hover); color: var(--text); }
 
 /* ==================== ABRIR CARPETA EXTERNA (workspaces enlazados) ==================== */
 .wsrow__ext { flex: 0 0 auto; margin-left: 4px; font-size: 11px; color: var(--faint); }
+/* chip: esta fila comparte carpeta con otra sesión */
+.wsrow__shared { flex: 0 0 auto; margin-left: 4px; display: inline-flex; align-items: center; color: var(--faint); }
 
 /* ==================== MODAL GENÉRICO (Settings, Crear agente) ==================== */
 .modal-overlay {
