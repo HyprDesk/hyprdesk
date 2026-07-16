@@ -6,7 +6,9 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
-export type WorkspaceMeta = { id: string; name: string; folder: string; lastOpened: number; managed?: boolean };
+// `session`: nombre de la sesión sobre la carpeta ("" o undefined = la default). Varias entradas
+// pueden compartir `folder` con distinto id/session: cada una guarda su propio estado (tiles, router).
+export type WorkspaceMeta = { id: string; name: string; folder: string; lastOpened: number; managed?: boolean; session?: string };
 
 // Diálogo del SO → enlaza la carpeta elegida como workspace. null si el usuario canceló.
 export async function pickFolderAsWorkspace(): Promise<WorkspaceMeta | null> {
@@ -37,6 +39,14 @@ export function useWorkspaces() {
     return m;
   }, [reload]);
 
+  // Nueva sesión sobre la MISMA carpeta de un workspace existente. El backend le pone nombre
+  // default ("Nombre · n") y devuelve la meta con `session` seteado, lista para abrir.
+  const newSession = useCallback(async (id: string) => {
+    const m = await invoke<WorkspaceMeta>("create_session", { sourceId: id });
+    reload();
+    return m;
+  }, [reload]);
+
   const rename = useCallback(async (id: string, name: string) => {
     if (name.trim()) await invoke("rename_workspace", { id, name: name.trim() }).catch(() => {});
     reload();
@@ -47,5 +57,5 @@ export function useWorkspaces() {
     reload();
   }, [reload]);
 
-  return { list, reload, create, link, rename, remove };
+  return { list, reload, create, link, newSession, rename, remove };
 }
