@@ -22,6 +22,13 @@ use crate::home_dir as home;
 
 // Busca el .jsonl de sesión de codex más nuevo (creado tras `since`) cuyo cwd coincida,
 // y devuelve su payload.id (uuid).
+//
+// OJO (multi-sesión): el matcheo es por cwd + mtime, nada más. Dos codex arrancando SUPERPUESTOS
+// con el MISMO cwd —dos sesiones de la misma carpeta lanzando su router codex a la vez— pueden
+// robarse el session-id entre sí: el .jsonl más nuevo gana las dos capturas y uno de los dos
+// resume la conversación del otro. Preexistente (ya pasaba con dos workers no-git en la misma
+// carpeta), se agrava con multi-sesión, y no tiene fix barato: codex no anuncia su session-id de
+// ninguna otra forma observable.
 fn capture_codex(cwd: &str, since: SystemTime) -> Option<String> {
     let root = home().join(".codex").join("sessions");
     let mut best: Option<(SystemTime, String)> = None;
@@ -169,7 +176,7 @@ pub fn role_text(role: &str) -> Result<String, String> {
 }
 
 // Env del MCP hyprdesk para un agente (base + extras por rol).
-fn mcp_env(port: u16, agent_id: &str, role: &str, cwd: &str, router_id: Option<&str>) -> Vec<(String, String)> {
+fn mcp_env(port: u16, agent_id: &str, role: &str, cwd: &str, router_id: Option<&str>, session: Option<&str>) -> Vec<(String, String)> {
     let mut e = vec![
         ("HYPRDESK_PORT".to_string(), port.to_string()),
         ("HYPRDESK_AGENT_ID".to_string(), agent_id.to_string()),
@@ -180,6 +187,9 @@ fn mcp_env(port: u16, agent_id: &str, role: &str, cwd: &str, router_id: Option<&
     ];
     if role == "router" {
         e.push(("HYPRDESK_CWD".to_string(), cwd.to_string())); // para pasar cwd al spawnear workers
+        // La sesión del workspace (multi-sesión): el MCP la reenvía en save_memory. Hoy el server
+        // la ignora al derivar el path (memoria por carpeta), pero el dato ya viaja.
+        e.push(("HYPRDESK_SESSION".to_string(), session.unwrap_or("").to_string()));
     } else if let Some(r) = router_id {
         e.push(("HYPRDESK_ROUTER_ID".to_string(), r.to_string())); // el worker reporta a SU router
     }
@@ -272,6 +282,9 @@ pub struct AgentOpts<'a> {
     pub effort: Option<&'a str>,
     pub persona: Option<&'a str>,
     pub skills: &'a [String], // skills de dominio a inyectar además de Ponytail (opt-in por worker)
+    // Sesión del workspace (multi-sesión). Solo la setea router_launch: viaja al MCP del router
+    // como HYPRDESK_SESSION. None/"" = sesión default — comportamiento idéntico al de siempre.
+    pub session: Option<&'a str>,
 }
 
 // Compone el rol base con la persona del perfil (si hay).
@@ -441,7 +454,7 @@ pub fn build_agent(
         Some(id) if session_exists(engine, cwd, &id) => Some(id),
         _ => None,
     };
-    let env = mcp_env(port, agent_id, role, cwd, router_id);
+    let env = mcp_env(port, agent_id, role, cwd, router_id, opts.session);
     let ask = crate::settings::ask_permission(); // modo "preguntar" vs auto (bypass)
     // Rol final = base + memoria (router) + persona (perfil). Se compone una vez acá.
     let role_txt = with_skills(with_persona(role_with_memory(role, cwd)?, opts.persona), opts.skills, role);

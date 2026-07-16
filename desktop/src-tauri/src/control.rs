@@ -42,6 +42,7 @@ impl AgentIdentity {
             effort: self.effort.as_deref(),
             persona: self.persona.as_deref(),
             skills: &self.skills,
+            session: None, // solo el router lleva sesión (los workers no la usan)
         }
     }
 }
@@ -83,13 +84,30 @@ pub struct ProfileInfo {
     pub skills: Vec<String>, // skills de dominio fijas de este perfil (se inyectan al lanzarlo)
 }
 
+// Con qué workspace corre un router. `ws_key` = session_key(folder, session): con multi-sesión el
+// cwd solo ya no identifica al workspace — dos sesiones de la misma carpeta comparten cwd pero son
+// workspaces distintos, cada uno con su propio router.
+#[derive(Clone, PartialEq)]
+pub struct RouterInfo {
+    pub cwd: String,    // carpeta real del workspace (donde nacen sus workers)
+    pub ws_key: String, // identidad del workspace: session_key(folder, session)
+}
+
+// Registra un router evictando SOLO al router previo de SU MISMO workspace (mismo ws_key). Antes la
+// eviction era por cwd: al abrir una segunda sesión de la misma carpeta, su router evictaba al de la
+// primera — y esa sesión quedaba sin router en el hub (mensajes de sus workers sin destino).
+pub fn register_router(map: &mut HashMap<String, RouterInfo>, id: &str, cwd: &str, ws_key: &str) {
+    map.retain(|_, v| v.ws_key != ws_key);
+    map.insert(id.to_string(), RouterInfo { cwd: cwd.to_string(), ws_key: ws_key.to_string() });
+}
+
 #[derive(Clone)]
 pub struct ControlState {
     pub port: u16,
     // R3: hub por-workspace. Antes había singletons globales (router_id/active_cwd) que se pisaban
-    // con varios workspaces vivos. Ahora un mapa router_id → cwd del workspace: cada router lleva su
-    // propia carpeta, y el destino "router" de un mensaje se resuelve vía el worker emisor.
-    pub routers: Arc<Mutex<HashMap<String, String>>>, // router_id → cwd del workspace
+    // con varios workspaces vivos. Ahora un mapa router_id → info de su workspace: cada router lleva
+    // su carpeta y su ws_key, y el destino "router" de un mensaje se resuelve vía el worker emisor.
+    pub routers: Arc<Mutex<HashMap<String, RouterInfo>>>,
     pub workers: Arc<Mutex<HashMap<String, WorkerInfo>>>, // workers vivos (para list_workers)
     pub profiles: Arc<Mutex<HashMap<String, Vec<ProfileInfo>>>>, // perfiles por router_id (para list_profiles)
     pub questions: Arc<Mutex<HashMap<String, std::sync::mpsc::SyncSender<String>>>>, // ask_user pendientes
@@ -514,7 +532,7 @@ fn handle_request(mut req: tiny_http::Request, app: AppHandle, state: ControlSta
                 .cwd
                 .clone()
                 .filter(|c| !c.is_empty())
-                .or_else(|| routers.lock().unwrap().get(&router).cloned())
+                .or_else(|| routers.lock().unwrap().get(&router).map(|r| r.cwd.clone()))
                 .unwrap_or_else(|| crate::home_dir().to_string_lossy().into_owned());
             // Skills de dominio para este worker: las fijas del perfil (si usó uno) + las que el
             // router pidió en el spawn. Ponytail y las default-on se agregan solas en engines.
@@ -602,6 +620,11 @@ fn handle_request(mut req: tiny_http::Request, app: AppHandle, state: ControlSta
             let v = serde_json::from_str::<serde_json::Value>(&body).unwrap_or(json!({}));
             let cwd = v.get("cwd").and_then(|c| c.as_str()).unwrap_or("").to_string();
             let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string();
+            // `session` viaja en el body (el MCP la manda desde HYPRDESK_SESSION) pero HOY se
+            // ignora al derivar el path: la memoria es POR CARPETA, compartida entre sesiones
+            // (decisión del usuario — ver memory.rs). Si algún día se quiere memoria por sesión,
+            // este es el switch: pasarla a memory::write.
+            let _session = v.get("session").and_then(|s| s.as_str()).unwrap_or("");
             let result = if cwd.is_empty() {
                 json!({ "ok": false, "error": "sin cwd" })
             } else {
@@ -673,6 +696,27 @@ mod tests {
             tunnels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tunnel_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    // Con multi-sesión, dos sesiones de la MISMA carpeta tienen dos routers con el MISMO cwd.
+    // La eviction era por cwd: abrir la sesión B echaba del hub al router de la A, y los workers
+    // de A se quedaban reportando a un destino que ya no existía. La identidad es ws_key, no cwd.
+    #[test]
+    fn el_router_de_una_sesion_no_evicta_al_de_otra_sesion_de_la_misma_carpeta() {
+        let mut map = HashMap::new();
+        let key_a = crate::paths::session_key("C:/proj", ""); // sesión default
+        let key_b = crate::paths::session_key("C:/proj", "b1b1b1b1"); // otra sesión, misma carpeta
+
+        register_router(&mut map, "router-a", "C:/proj", &key_a);
+        register_router(&mut map, "router-b", "C:/proj", &key_b);
+        assert_eq!(map.len(), 2, "misma carpeta, distinta sesión: los dos routers conviven");
+
+        // Relanzar el router de la sesión A (reopen/resume) evicta SOLO al viejo de A.
+        register_router(&mut map, "router-a2", "C:/proj", &key_a);
+        assert!(!map.contains_key("router-a"), "el previo de SU workspace sí se evicta");
+        assert!(map.contains_key("router-b"), "el de la otra sesión no se toca");
+        assert!(map.contains_key("router-a2"));
+        assert_eq!(map.len(), 2, "el mapa no crece sin límite por relanzamientos");
     }
 
     // El aviso llega MIENTRAS esperamos: el caso normal.

@@ -2,12 +2,14 @@
 //
 // Dos reglas de diseño, ambas aprendidas a los golpes (ver git blame):
 //
-// 1) El ESTADO de un workspace vive SIEMPRE centralizado en ~/HyprDesk/state/<hash(folder)>.json,
-//    sea gestionado (carpeta nuestra) o enlazado (carpeta tuya). state_path() es una función PURA
-//    de la ruta. Antes decidía dónde guardar preguntándole al índice en caliente: si esa lectura
-//    fallaba, un workspace enlazado se trataba como gestionado y su estado se buscaba en un archivo
-//    que no existía → el workspace abría VACÍO (router nuevo, agentes perdidos). Un archivo de
-//    estado no puede depender de otro archivo para saber dónde vive.
+// 1) El ESTADO de un workspace vive SIEMPRE centralizado en ~/HyprDesk/state/<clave>.json, sea
+//    gestionado (carpeta nuestra) o enlazado (carpeta tuya). La clave es session_key(folder,
+//    session): la sesión default ("") colapsa a hash(folder) — el archivo de siempre, cero
+//    migración —, y cada sesión extra sobre la misma carpeta tiene el suyo. state_path() es una
+//    función PURA de (ruta, sesión). Antes decidía dónde guardar preguntándole al índice en
+//    caliente: si esa lectura fallaba, un workspace enlazado se trataba como gestionado y su estado
+//    se buscaba en un archivo que no existía → el workspace abría VACÍO (router nuevo, agentes
+//    perdidos). Un archivo de estado no puede depender de otro archivo para saber dónde vive.
 //
 // 2) El ÍNDICE es una CACHÉ, no la fuente de verdad. Cada state/*.json lleva adentro su propia
 //    `folder`, así que el índice se puede reconstruir solo (recover_index). Y se escribe atómico:
@@ -20,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::paths::{hash_key, normalize, write_atomic};
+use crate::paths::{hash_key, normalize, session_key, write_atomic};
 
 // Serializa el read-modify-write del índice: sin esto, dos comandos Tauri concurrentes
 // (touch_workspace mientras load_workspace lee) se pisan y uno persiste una lista incompleta.
@@ -41,6 +43,11 @@ pub struct WorkspaceMeta {
     // enlazado (managed:false) = carpeta externa tuya: NUNCA se borra ni se le escribe adentro.
     #[serde(default = "default_true")]
     pub managed: bool,
+    // Sesión: N workspaces pueden compartir la MISMA carpeta, cada uno con su propio state.
+    // "" = la sesión default (todo workspace preexistente): su state sigue bajo hash(folder),
+    // sin migrar nada. Worktrees y memoria SÍ se comparten por carpeta (decisión del usuario).
+    #[serde(default)]
+    pub session: String,
 }
 
 pub fn root() -> PathBuf {
@@ -55,9 +62,32 @@ fn state_dir() -> PathBuf {
     root().join("state")
 }
 
-// Dónde vive el estado de un workspace. PURA: solo depende de la ruta. Sin I/O, sin índice.
-fn state_path(folder: &str) -> PathBuf {
-    state_dir().join(format!("{}.json", hash_key(folder)))
+// Dónde vive el estado de una sesión de workspace. PURA: solo depende de (ruta, sesión).
+// Sin I/O, sin índice. session_key("") == hash_key(folder): los states viejos no se mueven.
+fn state_path(folder: &str, session: &str) -> PathBuf {
+    state_dir().join(format!("{}.json", session_key(folder, session)))
+}
+
+// Perfiles de agentes del workspace. Por CARPETA, no por sesión: todas las sesiones de una misma
+// carpeta comparten sus perfiles (decisión del usuario, mismo criterio que memoria y worktrees).
+// PURA, como state_path. El sufijo ".profiles" lo distingue de un state (mismo directorio).
+pub fn profiles_path(folder: &str) -> PathBuf {
+    state_dir().join(format!("{}.profiles.json", hash_key(folder)))
+}
+
+pub fn load_profiles(folder: &str) -> Option<String> {
+    fs::read_to_string(profiles_path(folder)).ok()
+}
+
+pub fn save_profiles(folder: &str, json: &str) -> Result<(), String> {
+    write_atomic(&profiles_path(folder), json)
+}
+
+// ¿Es un <hash>.profiles.json? Vive en el MISMO directorio que los states y también termina en
+// .json: los barridos de state (recover_index, migrate_verbatim_states) tienen que saltearlo, o
+// intentarían levantar un workspace desde un archivo de perfiles.
+fn es_profiles(p: &std::path::Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".profiles.json"))
 }
 
 pub fn ensure_root() {
@@ -137,24 +167,27 @@ fn update_index<T>(f: impl FnOnce(&mut Vec<WorkspaceMeta>) -> Result<T, String>)
 
 // ---- estado ----
 
-// El estado se guarda con su `folder` adentro: así el índice es reconstruible y ningún workspace
-// se pierde aunque workspaces.json desaparezca.
-pub fn save_state(folder: &str, state: &str) -> Result<(), String> {
+// El estado se guarda con su `folder` Y su `session` adentro: así el índice es reconstruible
+// (recover_index sabe de qué carpeta Y de qué sesión es cada state) y ningún workspace se pierde
+// aunque workspaces.json desaparezca.
+pub fn save_state(folder: &str, session: &str, state: &str) -> Result<(), String> {
     let mut v: serde_json::Value = serde_json::from_str(state).map_err(|e| e.to_string())?;
     if let Some(obj) = v.as_object_mut() {
         obj.insert("folder".into(), serde_json::Value::String(folder.to_string()));
+        obj.insert("session".into(), serde_json::Value::String(session.to_string()));
     }
-    write_atomic(&state_path(folder), &v.to_string())
+    write_atomic(&state_path(folder, session), &v.to_string())
 }
 
-pub fn load_state(folder: &str) -> Option<String> {
-    fs::read_to_string(state_path(folder)).ok()
+pub fn load_state(folder: &str, session: &str) -> Option<String> {
+    fs::read_to_string(state_path(folder, session)).ok()
 }
 
 // ---- migración y recuperación ----
 
 // Trae al store central el estado de las versiones viejas: el .hyprdesk.json que vivía DENTRO de la
 // carpeta (gestionados) y el .linked/<hash>.json (enlazados). Idempotente.
+// Todo lo legacy es anterior a multi-sesión → siempre la sesión default (""), correcto por construcción.
 fn migrate_legacy() {
     // 1) enlazados: el nombre del archivo es hash(folder) y el hash no se invierte, así que la
     //    correspondencia hash→folder hay que sacarla del índice mientras todavía exista.
@@ -163,10 +196,10 @@ fn migrate_legacy() {
         if let Ok(list) = read_index() {
             for w in list.iter().filter(|w| !w.managed) {
                 let old = linked_root.join(format!("{}.json", hash_key(&w.folder)));
-                let new = state_path(&w.folder);
+                let new = state_path(&w.folder, "");
                 if old.is_file() && !new.exists() {
                     if let Ok(s) = fs::read_to_string(&old) {
-                        if save_state(&w.folder, &s).is_ok() {
+                        if save_state(&w.folder, "", &s).is_ok() {
                             let _ = fs::remove_file(&old);
                         }
                     }
@@ -191,13 +224,13 @@ fn migrate_legacy() {
         let folder = dir.to_string_lossy().to_string();
         // Si ya hay estado central, solo lo pisamos si el legacy es MÁS NUEVO (puede haberlo escrito
         // una instancia vieja corriendo en paralelo). Descartarlo a ciegas perdía la última sesión.
-        let central = state_path(&folder);
+        let central = state_path(&folder, "");
         if central.exists() && mtime_millis(&central) >= mtime_millis(&legacy) {
             let _ = fs::remove_file(&legacy);
             continue;
         }
         if let Ok(s) = fs::read_to_string(&legacy) {
-            if save_state(&folder, &s).is_ok() {
+            if save_state(&folder, "", &s).is_ok() {
                 let _ = fs::remove_file(&legacy);
             }
         }
@@ -222,7 +255,7 @@ fn migrate_verbatim_states() {
     let archivos: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter(|p| p.extension().is_some_and(|x| x == "json") && !es_profiles(p))
         .collect();
     for p in archivos {
         let Ok(raw) = fs::read_to_string(&p) else { continue };
@@ -232,7 +265,10 @@ fn migrate_verbatim_states() {
         if limpia == sucia {
             continue;
         }
-        let destino = state_path(&limpia);
+        // Los verbatim son pre-multi-sesión (siempre sesión ""), pero leerla del state es gratis
+        // y mantiene la migración idempotente ante cualquier state con sesión.
+        let session = v["session"].as_str().unwrap_or("").to_string();
+        let destino = state_path(&limpia, &session);
         if destino.exists() {
             continue; // ya hay estado con la ruta limpia: es el bueno, no lo pisamos
         }
@@ -243,8 +279,8 @@ fn migrate_verbatim_states() {
     }
 }
 
-// Reconstruye el índice a partir de los state/*.json (cada uno sabe su carpeta). Recupera
-// workspaces que el índice perdió y, de paso, normaliza rutas viejas con prefijo \\?\.
+// Reconstruye el índice a partir de los state/*.json (cada uno sabe su carpeta y su sesión).
+// Recupera workspaces que el índice perdió y, de paso, normaliza rutas viejas con prefijo \\?\.
 fn recover_index() {
     let _g = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = read_index().unwrap_or_default();
@@ -263,7 +299,7 @@ fn recover_index() {
     let Ok(rd) = fs::read_dir(state_dir()) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if p.extension().is_none_or(|x| x != "json") {
+        if p.extension().is_none_or(|x| x != "json") || es_profiles(&p) {
             continue;
         }
         let Ok(raw) = fs::read_to_string(&p) else { continue };
@@ -273,7 +309,13 @@ fn recover_index() {
         // líneas después volvíamos a meter la ruta SUCIA leída del estado. El saneador se peleaba
         // consigo mismo y el \\?\ sobrevivía a todos los reinicios.
         let folder = crate::paths::strip_verbatim(folder);
-        if !PathBuf::from(&folder).is_dir() || list.iter().any(|w| w.folder == folder) {
+        // Un state sin campo `session` es de una versión pre-multi-sesión → la sesión default.
+        // El dedup es por (carpeta, sesión), NO solo por carpeta: N states de la misma carpeta
+        // son N sesiones y tienen que recuperarse como N entradas, sin colapsarlas.
+        let session = v["session"].as_str().unwrap_or("").to_string();
+        if !PathBuf::from(&folder).is_dir()
+            || list.iter().any(|w| w.folder == folder && w.session == session)
+        {
             continue;
         }
         let name = v["name"]
@@ -282,7 +324,7 @@ fn recover_index() {
             .unwrap_or_else(|| PathBuf::from(&folder).file_name().map_or("workspace".into(), |n| n.to_string_lossy().into()));
         let id = v["id"].as_str().map(|s| s.to_string()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let managed = PathBuf::from(&folder).starts_with(root());
-        list.push(WorkspaceMeta { id, name, folder, last_opened: mtime_millis(&p), managed });
+        list.push(WorkspaceMeta { id, name, folder, last_opened: mtime_millis(&p), managed, session });
     }
 
     if changed || list.len() != before {
@@ -308,6 +350,7 @@ pub fn create_workspace(name: &str) -> Result<WorkspaceMeta, String> {
         folder: folder.to_string_lossy().to_string(),
         last_opened: now_millis(),
         managed: true,
+        session: String::new(),
     };
     let m = meta.clone();
     update_index(move |list| {
@@ -334,8 +377,13 @@ pub fn link_workspace(folder: &str, name: Option<&str>) -> Result<WorkspaceMeta,
             PathBuf::from(&folder).file_name().map_or("workspace".into(), |n| n.to_string_lossy().into())
         });
     update_index(move |list| {
-        if let Some(existing) = list.iter().find(|w| w.folder == folder) {
-            return Ok(existing.clone()); // ya enlazada → no duplicar
+        // Ya enlazada → no duplicar. Con multi-sesión puede haber VARIAS entradas de la misma
+        // carpeta: devolvemos la sesión abierta MÁS RECIENTEMENTE (es la que el usuario espera
+        // retomar al "volver a abrir" la carpeta), no la primera que aparezca en el índice.
+        if let Some(existing) =
+            list.iter().filter(|w| w.folder == folder).max_by_key(|w| w.last_opened)
+        {
+            return Ok(existing.clone());
         }
         let meta = WorkspaceMeta {
             id: uuid::Uuid::new_v4().to_string(),
@@ -343,6 +391,33 @@ pub fn link_workspace(folder: &str, name: Option<&str>) -> Result<WorkspaceMeta,
             folder,
             last_opened: now_millis(),
             managed: false,
+            session: String::new(),
+        };
+        list.push(meta.clone());
+        Ok(meta)
+    })
+}
+
+// Crea una SESIÓN nueva sobre la carpeta de un workspace existente: misma carpeta (y por ende
+// misma memoria, mismos perfiles, mismos worktrees compartidos), pero state propio — dos routers
+// pueden convivir sobre el mismo proyecto sin pisarse el layout.
+pub fn create_session(source_id: &str, name: Option<&str>) -> Result<WorkspaceMeta, String> {
+    let name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    update_index(move |list| {
+        let Some(src) = list.iter().find(|w| w.id == source_id).cloned() else {
+            return Err("workspace no encontrado".into());
+        };
+        // "{fuente} · {n}" con n = cuántas sesiones va a haber de esa carpeta (legible en la UI).
+        let n = list.iter().filter(|w| w.folder == src.folder).count() + 1;
+        let mut session = uuid::Uuid::new_v4().simple().to_string();
+        session.truncate(8); // 8 hex alcanzan: es un discriminador local, no un id global
+        let meta = WorkspaceMeta {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.unwrap_or_else(|| format!("{} · {n}", src.name)),
+            folder: src.folder.clone(),
+            last_opened: now_millis(),
+            managed: src.managed,
+            session,
         };
         list.push(meta.clone());
         Ok(meta)
@@ -362,13 +437,20 @@ pub fn rename_workspace(id: &str, new_name: &str) -> Result<(), String> {
     })
 }
 
-// Saca el workspace del índice y borra su estado. Gestionado → también borra su carpeta.
-// Enlazado (externo) → NUNCA toca tu carpeta.
+// Saca el workspace (una SESIÓN) del índice y borra su estado. Lo compartido por carpeta —la
+// carpeta gestionada, la raíz de worktrees, los perfiles— solo se borra con la ÚLTIMA sesión:
+// mientras quede otra, ese material sigue siendo suyo. Enlazado (externo) → NUNCA toca tu carpeta.
 pub fn delete_workspace(id: &str) -> Result<(), String> {
     update_index(move |list| {
-        if let Some(w) = list.iter().find(|w| w.id == id) {
-            let _ = fs::remove_file(state_path(&w.folder));
-            if w.managed {
+        if let Some(w) = list.iter().find(|w| w.id == id).cloned() {
+            let is_last = !list.iter().any(|o| o.id != w.id && o.folder == w.folder);
+            // ANTES de borrar el state: el state es el mapa de qué worktrees eran de esta sesión.
+            crate::worktree::cleanup_session_worktrees(&w, is_last);
+            let _ = fs::remove_file(state_path(&w.folder, &w.session));
+            if is_last {
+                let _ = fs::remove_file(profiles_path(&w.folder)); // por carpeta: sin sesiones, sin dueño
+            }
+            if w.managed && is_last {
                 let _ = fs::remove_dir_all(&w.folder); // best-effort, solo carpetas nuestras
             }
         }
@@ -465,7 +547,7 @@ pub mod tests {
         let h = TempHome::new();
         ensure_root();
         let a = create_workspace("alpha").unwrap();
-        save_state(&a.folder, r#"{"id":"x","name":"alpha","tiles":[]}"#).unwrap();
+        save_state(&a.folder, "", r#"{"id":"x","name":"alpha","tiles":[]}"#).unwrap();
 
         fs::remove_file(index_path()).unwrap(); // el índice se pierde entero
         assert!(list_workspaces().is_empty());
@@ -485,11 +567,11 @@ pub mod tests {
         ensure_root();
         let externo = h.external("repo-del-usuario");
         let ws = link_workspace(&externo, None).unwrap();
-        save_state(&ws.folder, r#"{"id":"y","name":"repo","tiles":[1]}"#).unwrap();
+        save_state(&ws.folder, "", r#"{"id":"y","name":"repo","tiles":[1]}"#).unwrap();
 
         // Aunque el índice desaparezca, el estado se sigue encontrando: la ruta es pura.
         fs::remove_file(index_path()).unwrap();
-        assert!(load_state(&ws.folder).is_some(), "el estado se encuentra sin índice");
+        assert!(load_state(&ws.folder, "").is_some(), "el estado se encuentra sin índice");
         drop(h);
     }
 
@@ -517,10 +599,10 @@ pub mod tests {
         ensure_root();
         let externo = h.external("repo");
         let ws = link_workspace(&externo, None).unwrap();
-        save_state(&ws.folder, r#"{"id":"z","name":"repo","tiles":[]}"#).unwrap();
+        save_state(&ws.folder, "", r#"{"id":"z","name":"repo","tiles":[]}"#).unwrap();
 
         assert!(!PathBuf::from(&externo).join(".hyprdesk.json").exists(), "nada dentro del repo");
-        assert!(state_path(&ws.folder).is_file(), "el estado vive centralizado");
+        assert!(state_path(&ws.folder, "").is_file(), "el estado vive centralizado");
         drop(h);
     }
 
@@ -537,7 +619,7 @@ pub mod tests {
         ensure_root(); // dispara migrate_legacy
 
         assert!(!dir.join(".hyprdesk.json").exists(), "el legacy se consume");
-        let s = load_state(&folder).expect("el estado migró al store central");
+        let s = load_state(&folder, "").expect("el estado migró al store central");
         assert!(s.contains("legacy"), "y conserva el contenido");
         assert_eq!(list_workspaces().len(), 1, "y el workspace aparece en el índice");
         drop(h);
@@ -559,11 +641,11 @@ pub mod tests {
         let sucia = format!(r"\\?\{limpia}"); // la forma que devuelve canonicalize() en Windows
 
         // Estado como lo dejaba una versión vieja: archivo nombrado con el hash de la ruta SUCIA.
-        let viejo = state_path(&sucia);
+        let viejo = state_path(&sucia, "");
         fs::write(&viejo, format!(r#"{{"id":"x","name":"PROYECTO-REAL","folder":{sucia:?},"tiles":[]}}"#)).unwrap();
         write_index(&[WorkspaceMeta {
             id: "x".into(), name: "PROYECTO-REAL".into(), folder: sucia.clone(),
-            last_opened: 1, managed: false,
+            last_opened: 1, managed: false, session: String::new(),
         }]).unwrap();
 
         ensure_root(); // migra + sanea
@@ -572,11 +654,124 @@ pub mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].folder, limpia, "el índice quedó con la ruta limpia");
         assert!(!viejo.exists(), "el estado viejo se movió, no quedó duplicado");
-        assert!(state_path(&limpia).exists(), "el estado vive bajo el hash de la ruta LIMPIA");
-        assert!(load_state(&limpia).is_some(), "y se puede leer: no se perdieron tiles ni perfiles");
+        assert!(state_path(&limpia, "").exists(), "el estado vive bajo el hash de la ruta LIMPIA");
+        assert!(load_state(&limpia, "").is_some(), "y se puede leer: no se perdieron tiles ni perfiles");
 
         // La prueba de fuego: reabrir la app NO puede resucitar la ruta sucia desde el estado.
         ensure_root();
         assert_eq!(list_workspaces()[0].folder, limpia, "la ruta verbatim no resucita al reiniciar");
+    }
+
+    // El bug que multi-sesión NO puede introducir: dos sesiones sobre la misma carpeta con el MISMO
+    // archivo de state. El autosave del frontend corre cada ~500ms: si compartieran archivo, el
+    // último en guardar pisaría el layout del otro en silencio, todo el tiempo.
+    #[test]
+    fn dos_sesiones_sobre_la_misma_carpeta_no_comparten_state_file() {
+        let h = TempHome::new();
+        ensure_root();
+        let a = create_workspace("proyecto").unwrap();
+        let b = create_session(&a.id, None).unwrap();
+        assert_eq!(b.folder, a.folder, "misma carpeta");
+        assert_ne!(b.session, a.session, "distinta sesión");
+        assert_eq!(b.name, "proyecto · 2", "el nombre default numera la sesión");
+
+        save_state(&a.folder, &a.session, r#"{"id":"a","tiles":["layout-A"]}"#).unwrap();
+        save_state(&b.folder, &b.session, r#"{"id":"b","tiles":["layout-B"]}"#).unwrap();
+
+        let sa = load_state(&a.folder, &a.session).unwrap();
+        assert!(sa.contains("layout-A"), "el save de B no pisó el state de A");
+        assert!(load_state(&b.folder, &b.session).unwrap().contains("layout-B"));
+        drop(h);
+    }
+
+    // Cero migración: un state guardado por una versión SIN multi-sesión (clave hash(folder), sin
+    // campo `session`) tiene que abrirse exactamente igual que antes — es la sesión default.
+    #[test]
+    fn un_state_viejo_sin_session_es_la_sesion_default() {
+        let h = TempHome::new();
+        ensure_root();
+        let externo = h.external("proyecto-viejo");
+        // Tal cual lo dejó una versión vieja: bajo hash(folder), sin `session` adentro.
+        let viejo = state_dir().join(format!("{}.json", hash_key(&externo)));
+        fs::write(&viejo, format!(r#"{{"id":"x","name":"viejo","folder":{externo:?},"tiles":[7]}}"#)).unwrap();
+
+        assert!(load_state(&externo, "").is_some(), "la sesión default lee el archivo de siempre");
+
+        ensure_root(); // recover_index lo levanta
+        let list = list_workspaces();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].session, "", "sin campo session → sesión default");
+        assert_eq!(list[0].folder, externo);
+        drop(h);
+    }
+
+    // El índice sigue siendo una caché con multi-sesión: N states de la misma carpeta son N
+    // sesiones y se recuperan como N entradas — colapsarlas por carpeta perdería N-1 sesiones.
+    #[test]
+    fn recover_index_recupera_n_sesiones_sin_colapsarlas() {
+        let h = TempHome::new();
+        ensure_root();
+        let a = create_workspace("multi").unwrap();
+        let b = create_session(&a.id, None).unwrap();
+        save_state(&a.folder, &a.session, &format!(r#"{{"id":{:?},"name":"multi","tiles":[]}}"#, a.id)).unwrap();
+        save_state(&b.folder, &b.session, &format!(r#"{{"id":{:?},"name":"multi 2","tiles":[]}}"#, b.id)).unwrap();
+
+        fs::remove_file(index_path()).unwrap(); // el índice se pierde entero
+        ensure_root(); // dispara recover_index
+
+        let mut list = list_workspaces();
+        list.sort_by(|x, y| x.session.cmp(&y.session));
+        assert_eq!(list.len(), 2, "dos sesiones → dos entradas, no una");
+        assert_eq!(list[0].session, "", "la default se recupera como default");
+        assert_eq!(list[0].id, a.id);
+        assert_eq!(list[1].session, b.session, "y la otra con SU sesión");
+        assert_eq!(list[1].id, b.id);
+        drop(h);
+    }
+
+    // La carpeta gestionada es COMPARTIDA entre sesiones: borrar una sesión mientras otra sigue
+    // viva no puede llevarse la carpeta (con el trabajo de la otra adentro). La última sí la borra.
+    #[test]
+    fn borrar_una_sesion_managed_no_borra_la_carpeta_si_quedan_otras() {
+        let h = TempHome::new();
+        ensure_root();
+        let a = create_workspace("gestionado").unwrap();
+        let b = create_session(&a.id, None).unwrap();
+        save_state(&a.folder, &a.session, r#"{"id":"a","tiles":[]}"#).unwrap();
+        save_state(&b.folder, &b.session, r#"{"id":"b","tiles":[]}"#).unwrap();
+
+        delete_workspace(&b.id).unwrap();
+        assert!(PathBuf::from(&a.folder).is_dir(), "quedaba otra sesión: la carpeta SIGUE");
+        assert!(load_state(&a.folder, &a.session).is_some(), "y su state también");
+        assert!(load_state(&b.folder, &b.session).is_none(), "el state de la borrada se fue");
+
+        delete_workspace(&a.id).unwrap();
+        assert!(!PathBuf::from(&a.folder).is_dir(), "la ÚLTIMA sesión sí se lleva la carpeta");
+        drop(h);
+    }
+
+    // Los perfiles son POR CARPETA: todas las sesiones ven los mismos (decisión del usuario).
+    // Y el .profiles.json convive con los states en el mismo directorio sin que recover_index
+    // lo confunda con un workspace.
+    #[test]
+    fn los_perfiles_se_comparten_entre_sesiones_de_la_misma_carpeta() {
+        let h = TempHome::new();
+        ensure_root();
+        let a = create_workspace("con-perfiles").unwrap();
+        let b = create_session(&a.id, None).unwrap();
+
+        save_profiles(&a.folder, r#"[{"id":"p1","name":"backend","folder":"trampa"}]"#).unwrap();
+        assert_eq!(
+            load_profiles(&b.folder).as_deref(),
+            Some(r#"[{"id":"p1","name":"backend","folder":"trampa"}]"#),
+            "la otra sesión ve los MISMOS perfiles (misma carpeta → mismo archivo)"
+        );
+
+        // recover_index no puede levantar un workspace desde el archivo de perfiles.
+        save_state(&a.folder, &a.session, &format!(r#"{{"id":{:?},"name":"con-perfiles"}}"#, a.id)).unwrap();
+        fs::remove_file(index_path()).unwrap();
+        ensure_root();
+        assert_eq!(list_workspaces().len(), 1, "solo el state real revive; el .profiles.json no es un workspace");
+        drop(h);
     }
 }

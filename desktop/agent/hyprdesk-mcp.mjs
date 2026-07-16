@@ -21,6 +21,7 @@ const TOKEN = process.env.HYPRDESK_TOKEN || tun.token || ""; // sin esto el cont
 const AGENT_ID = process.env.HYPRDESK_AGENT_ID || "unknown";
 const ROLE = process.env.HYPRDESK_ROLE || "router"; // a mano = router (spawnea workers + ask_user)
 const CWD = process.env.HYPRDESK_CWD || (ROLE === "router" ? process.cwd() : null); // cwd donde nacen los workers
+const SESSION = process.env.HYPRDESK_SESSION || ""; // sesión del workspace ("" = default; multi-sesión)
 const ROUTER_ID = process.env.HYPRDESK_ROUTER_ID || "router"; // router al que reporta (workers)
 const BASE = `http://127.0.0.1:${PORT}`;
 
@@ -407,7 +408,9 @@ if (ROLE === "router") {
     },
     async ({ content }) => {
       try {
-        const r = await post("/save_memory", { cwd: CWD, content });
+        // `session` viaja por si el server algún día clavea la memoria por sesión; hoy la ignora
+        // (memoria compartida por carpeta, a propósito).
+        const r = await post("/save_memory", { cwd: CWD, session: SESSION, content });
         if (!r.ok) return err(r.error || "no se pudo guardar la memoria");
         return ok("Memoria del workspace guardada. Se te va a re-inyectar la próxima vez que abras este workspace.");
       } catch (e) {
