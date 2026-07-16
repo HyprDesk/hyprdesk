@@ -11,6 +11,15 @@ pub fn hash_key(s: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
+// Clave de una SESIÓN de un workspace (multi-sesión sobre la misma carpeta). La sesión vacía ("")
+// es la default y colapsa EXACTAMENTE a hash_key(folder): así un state preexistente (sin sesión)
+// se sigue encontrando en su archivo de siempre — cero migración. El \0 separador no puede
+// aparecer en una ruta ni en un nombre de sesión, así que no hay colisiones por concatenación
+// ("ab"+"c" vs "a"+"bc").
+pub fn session_key(folder: &str, session: &str) -> String {
+    if session.is_empty() { hash_key(folder) } else { hash_key(&format!("{folder}\u{0}{session}")) }
+}
+
 // Saca el prefijo "verbatim" de Windows (\\?\C:\x → C:\x, \\?\UNC\srv\s → \\srv\s).
 //
 // CLAVE: fs::canonicalize en Windows devuelve SIEMPRE la forma extendida (\\?\E:\proj). Esa
@@ -76,6 +85,17 @@ mod tests {
         assert_eq!(hash_key("C:/a/b"), hash_key("C:/a/b"), "misma ruta → misma clave, siempre");
         assert_ne!(hash_key("C:/a/b"), hash_key("C:/a/c"));
         assert_eq!(hash_key("x").len(), 16);
+    }
+
+    // La garantía de CERO MIGRACIÓN de multi-sesión: la sesión default ("") produce la MISMA clave
+    // que hash_key(folder). Si este assert se rompe, todo workspace preexistente pierde su state,
+    // su memoria y sus worktrees de un plumazo (cambió el nombre del archivo que lo guarda todo).
+    #[test]
+    fn la_sesion_default_es_la_clave_de_siempre() {
+        assert_eq!(session_key("C:/a/b", ""), hash_key("C:/a/b"), "sesión vacía == la clave histórica");
+        assert_ne!(session_key("C:/a/b", "s1"), session_key("C:/a/b", "s2"), "sesiones distintas, archivos distintos");
+        assert_ne!(session_key("C:/a/b", "s1"), hash_key("C:/a/b"), "una sesión con nombre no pisa a la default");
+        assert_eq!(session_key("x", "s1").len(), 16, "misma forma que hash_key (16 hex)");
     }
 
     // fs::write trunca: un lector concurrente veía el archivo vacío, lo parseaba como [] y ese []

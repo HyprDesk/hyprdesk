@@ -628,27 +628,33 @@ impl AgentLaunch {
 }
 
 // Lanza el agente-router (claude/codex/opencode) interactivo con el MCP hyprdesk, en la
-// carpeta del workspace `cwd`. Sesión nueva o `resume_session`.
+// carpeta del workspace `cwd` (y su `session`, con multi-sesión). Sesión nueva o `resume_session`.
 #[tauri::command]
 fn router_launch(
     state: State<'_, ControlState>,
     engine: String,
     cwd: String,
     resume_session: Option<String>,
+    session: Option<String>, // sesión del workspace ("" / ausente = default) — tolerante a callers viejos
 ) -> Result<AgentLaunch, String> {
     // id único por lanzamiento (evita colisiones de tile/PTY al cambiar de workspace).
     // El túnel sigue resolviendo el literal "router" vía este router_id del hub.
     let agent_id = format!("router-{}", uuid::Uuid::new_v4());
     // Rutas viejas guardadas con el prefijo \\?\ rompen el --resume de claude (ver paths.rs).
+    // OJO: el cwd que va a build_agent es la CARPETA REAL, nunca decorada con la sesión — los
+    // transcripts de claude y el trust de codex se indexan por ese cwd.
     let cwd = paths::strip_verbatim(&cwd);
-    let spec = engines::build_agent(&engine, state.port, &agent_id, "router", &cwd, None, resume_session, None, &engines::AgentOpts::default())?;
-    // R3: registrar el router con el cwd de SU workspace (hub por-workspace, sin singletons globales).
-    // Un workspace tiene UN router activo: al relanzar (reopen/resume) evictamos el router previo de
-    // ESA carpeta, así el mapa no crece sin límite por sesión y la heurística "único router" sigue útil.
+    let session = session.unwrap_or_default();
+    let opts = engines::AgentOpts { session: Some(&session), ..Default::default() };
+    let spec = engines::build_agent(&engine, state.port, &agent_id, "router", &cwd, None, resume_session, None, &opts)?;
+    // R3: registrar el router con el cwd de SU workspace (hub por-workspace, sin singletons
+    // globales). Un WORKSPACE (= carpeta + sesión) tiene UN router activo: al relanzar
+    // (reopen/resume) se evicta el router previo de ESE ws_key — no el de otra sesión de la misma
+    // carpeta, que comparte cwd pero es otro workspace (ver control::register_router).
     {
+        let ws_key = paths::session_key(&cwd, &session);
         let mut map = state.routers.lock().unwrap();
-        map.retain(|_, v| v != &cwd);
-        map.insert(agent_id.clone(), cwd.clone());
+        control::register_router(&mut map, &agent_id, &cwd, &ws_key);
     }
     Ok(AgentLaunch::new(agent_id, engine, spec, cwd, None))
 }
@@ -781,14 +787,33 @@ fn link_workspace(folder: String, name: Option<String>) -> Result<workspace::Wor
     workspace::link_workspace(&folder, name.as_deref())
 }
 
+// `session` opcional en load/save: un frontend viejo que no la manda cae a la sesión default (""),
+// que es exactamente el archivo de state de siempre — cero migración.
 #[tauri::command]
-fn load_workspace(folder: String) -> Option<String> {
-    workspace::load_state(&folder)
+fn load_workspace(folder: String, session: Option<String>) -> Option<String> {
+    workspace::load_state(&folder, session.as_deref().unwrap_or(""))
 }
 
 #[tauri::command]
-fn save_workspace(folder: String, state: String) -> Result<(), String> {
-    workspace::save_state(&folder, &state)
+fn save_workspace(folder: String, session: Option<String>, state: String) -> Result<(), String> {
+    workspace::save_state(&folder, session.as_deref().unwrap_or(""), &state)
+}
+
+// Crea una SESIÓN nueva sobre la carpeta de un workspace existente (multi-sesión).
+#[tauri::command]
+fn create_session(source_id: String, name: Option<String>) -> Result<workspace::WorkspaceMeta, String> {
+    workspace::create_session(&source_id, name.as_deref())
+}
+
+// Perfiles del workspace, por CARPETA (compartidos entre sesiones — decisión del usuario).
+#[tauri::command]
+fn load_profiles(folder: String) -> Option<String> {
+    workspace::load_profiles(&folder)
+}
+
+#[tauri::command]
+fn save_profiles(folder: String, profiles: String) -> Result<(), String> {
+    workspace::save_profiles(&folder, &profiles)
 }
 
 #[tauri::command]
@@ -973,6 +998,7 @@ pub fn run() {
             router_launch, worker_launch, spawn_profile_worker, unregister_worker, merge_worker,
             register_profiles, answer_user,
             list_workspaces, create_workspace, link_workspace, load_workspace, save_workspace,
+            create_session, load_profiles, save_profiles,
             touch_workspace, rename_workspace, delete_workspace, paste_clipboard, copy_clipboard, new_window, list_skills,
             fsops::read_file, fsops::write_file, fsops::list_dir,
             settings::load_settings, settings::save_settings, settings::run_assistant, settings::list_models, settings::glm_usage,

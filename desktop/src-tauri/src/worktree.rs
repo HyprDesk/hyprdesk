@@ -46,6 +46,11 @@ const WS_MARKER: &str = ".workspace";
 //
 // Solo borra raíces ENTERAS de workspaces muertos. Los worktrees de un workspace VIVO no se tocan
 // aunque su worker haya muerto: ese trabajo se preserva a propósito (es revisable y mergeable).
+//
+// Multi-sesión no cambia nada acá: N sesiones de la misma carpeta colapsan al MISMO hash(folder)
+// en `vivos`, así que la raíz sigue viva mientras quede UNA sesión de esa carpeta. No lo re-clavees
+// por sesión: convertiría los worktrees existentes en huérfanos instantáneos (rm -rf con trabajo
+// sin mergear adentro).
 pub fn gc_orphans() {
     let Ok(entries) = std::fs::read_dir(worktrees_dir()) else { return };
     let vivos: std::collections::HashSet<String> = crate::workspace::list_workspaces()
@@ -89,6 +94,38 @@ pub fn create(ws: &str, worker_id: &str) -> Option<Worktree> {
 // Elimina el worktree (descarta lo no commiteado). La rama queda (se limpia al mergear).
 pub fn remove(ws: &str, path: &str) {
     let _ = git(ws, &["worktree", "remove", "--force", path]);
+}
+
+// Limpia los worktrees de UNA sesión al borrarla. La raíz de worktrees es POR CARPETA (todas las
+// sesiones colapsan al mismo hash(folder)), así que no se puede barrer entera al borrar una sesión:
+// el mapa de qué worktree era de quién es el STATE de esa sesión — cada tile con `branch` + `cwd`
+// bajo la raíz es un worker suyo. Con la ÚLTIMA sesión sí se barre la raíz completa (ya no queda
+// nadie que reclame nada) y se poda la metadata git del repo. TODO best-effort: esto corre en un
+// delete, y un state ilegible o un git ausente no pueden dejar el borrado a medias (paniqueando
+// bajo el lock del índice, además). Las ramas quedan — mismo criterio que remove(): se limpian al
+// mergear.
+pub fn cleanup_session_worktrees(w: &crate::workspace::WorkspaceMeta, is_last: bool) {
+    let root = worktrees_root(&w.folder);
+    if let Some(state) = crate::workspace::load_state(&w.folder, &w.session) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&state) {
+            for tile in v["tiles"].as_array().into_iter().flatten() {
+                let Some(cwd) = tile["cwd"].as_str() else { continue };
+                // Solo tiles con rama (workers en worktree) y SOLO bajo nuestra raíz: un cwd
+                // cualquiera (la carpeta del usuario, p. ej.) jamás se le pasa a un remove --force.
+                if tile["branch"].as_str().is_some() && std::path::Path::new(cwd).starts_with(&root) {
+                    remove(&w.folder, cwd);
+                }
+            }
+        }
+    }
+    if is_last {
+        let _ = std::fs::remove_dir_all(&root);
+        // El repo puede seguir existiendo (workspace enlazado): sin el prune le dejaríamos
+        // metadatos de worktrees que ya no están. Mismo criterio que gc_orphans.
+        if std::path::Path::new(&w.folder).is_dir() {
+            let _ = git(&w.folder, &["worktree", "prune"]);
+        }
+    }
 }
 
 // Commitea el WIP del worktree (los agentes no commitean solos) para que el diff lo incluya.
@@ -135,6 +172,13 @@ pub fn review_file(ws: &str, worktree_path: &str, branch: &str, file: &str) -> O
 // Commitea lo que haya en el worktree y mergea su rama a la principal del ws.
 // Ok(()) si mergeó; Err(conflictos) si hubo conflicto (se aborta el merge).
 pub fn merge(ws: &str, worktree_path: &str, branch: &str) -> Result<(), Vec<String>> {
+    // Serializa TODOS los merges del proceso. Con multi-sesión, dos routers de dos sesiones de la
+    // misma carpeta pueden mergear A LA VEZ sobre el mismo repo: el `git merge` de B falla por el
+    // index.lock de A… y el `git merge --abort` de B (paso 3) corre en el MISMO repo, así que puede
+    // ABORTAR el merge EN CURSO de A — trabajo integrado a medias, sin que nadie vea un error.
+    // Un lock global (no por-repo) es más ancho de lo necesario, pero un merge dura milisegundos.
+    static MERGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = MERGE.lock().unwrap_or_else(|e| e.into_inner());
     // 1) commitear WIP del worktree (si hay cambios) — los agentes no commitean solos
     let _ = git(worktree_path, &["add", "-A"]);
     let _ = git(worktree_path, &["commit", "-m", &format!("hyprdesk: merge {branch}")]);
@@ -176,5 +220,52 @@ mod tests {
 
         assert!(raiz_viva.join("worker-a").is_dir(), "el trabajo de un workspace VIVO se preserva");
         assert!(!raiz_huerfana.exists(), "la raíz huérfana se recolecta");
+    }
+
+    // Un repo git real mínimo (git worktree add necesita al menos un commit).
+    fn repo_git(dir: &str) {
+        git(dir, &["init"]).expect("git init (¿está git en el PATH?)");
+        std::fs::write(std::path::Path::new(dir).join("a.txt"), "x").unwrap();
+        git(dir, &["add", "-A"]).unwrap();
+        // -c: el HOME de los tests es un temp dir sin .gitconfig → sin esto el commit falla.
+        git(dir, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"]).unwrap();
+    }
+
+    // La raíz de worktrees es por CARPETA, compartida entre sesiones. Borrar una sesión solo puede
+    // llevarse LOS SUYOS (los que su state reclama por tile) — barrer la raíz entera destruiría el
+    // trabajo sin mergear de los workers de la otra sesión. La última sesión sí barre todo.
+    #[test]
+    fn borrar_una_sesion_no_toca_los_worktrees_de_otra() {
+        let h = crate::workspace::tests::TempHome::new();
+        crate::workspace::ensure_root();
+
+        // Carpeta externa con repo git real: el caso donde los worktrees existen de verdad.
+        let repo = {
+            let p = crate::workspace::root().parent().unwrap().join("repo-multi-sesion");
+            std::fs::create_dir_all(&p).unwrap();
+            p.to_string_lossy().to_string()
+        };
+        repo_git(&repo);
+
+        let a = crate::workspace::link_workspace(&repo, None).unwrap();
+        let b = crate::workspace::create_session(&a.id, None).unwrap();
+
+        let wt_a = create(&repo, &uuid::Uuid::new_v4().to_string()).expect("worktree del worker de A");
+        let wt_b = create(&repo, &uuid::Uuid::new_v4().to_string()).expect("worktree del worker de B");
+
+        // Cada sesión reclama su worker en su state (tile con branch + cwd), como hace el frontend.
+        let tile = |wt: &Worktree| format!(r#"{{"tiles":[{{"branch":{:?},"cwd":{:?}}}]}}"#, wt.branch, wt.path);
+        crate::workspace::save_state(&a.folder, &a.session, &tile(&wt_a)).unwrap();
+        crate::workspace::save_state(&b.folder, &b.session, &tile(&wt_b)).unwrap();
+
+        crate::workspace::delete_workspace(&b.id).unwrap();
+        assert!(std::path::Path::new(&wt_a.path).is_dir(), "el worktree de la OTRA sesión sigue intacto");
+        assert!(!std::path::Path::new(&wt_b.path).exists(), "el de la sesión borrada se limpió");
+        assert!(worktrees_root(&repo).is_dir(), "quedaba otra sesión: la raíz sigue");
+
+        crate::workspace::delete_workspace(&a.id).unwrap();
+        assert!(!worktrees_root(&repo).exists(), "la ÚLTIMA sesión barre la raíz entera");
+        assert!(std::path::Path::new(&repo).is_dir(), "la carpeta del usuario (enlazada) NUNCA se toca");
+        drop(h);
     }
 }
