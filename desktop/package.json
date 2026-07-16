@@ -3,9 +3,6 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "workspaces": [
-    "agent"
-  ],
   "scripts": {
     "build:agent": "node scripts/build-agent.mjs",
     "dev": "node scripts/build-agent.mjs && vite",
