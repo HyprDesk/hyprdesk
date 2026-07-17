@@ -609,6 +609,9 @@ struct AgentLaunch {
     cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     branch: Option<String>, // rama del worktree, si aplica
+    // false ⟺ se pidió resume y degradó a fresco (ver engines::LaunchSpec). El frontend lo usa
+    // para avisar en vez de fingir que la conversación siguió.
+    resumed: bool,
 }
 
 impl AgentLaunch {
@@ -623,6 +626,7 @@ impl AgentLaunch {
             session_id: spec.session_id,
             cwd,
             branch,
+            resumed: spec.resumed,
         }
     }
 }
@@ -659,6 +663,19 @@ fn router_launch(
     Ok(AgentLaunch::new(agent_id, engine, spec, cwd, None))
 }
 
+// Decide dónde revive un worker restaurado. Worktree presente → se resume en él. Worktree con
+// rama pero SIN dir en disco (mergeado/limpiado) → Err con WORKTREE_GONE, que el frontend matchea
+// para NO restaurar el tile. Antes acá se caía a la carpeta del ws sin rama: un tile-zombie que,
+// con la reinyección de la tarea, re-ejecutaría su consigna SOBRE MAIN — trabajo ya mergeado,
+// hecho dos veces, sin aislamiento. Sin rama (no-git) → como siempre.
+fn restore_worker_cwd(cwd: String, branch: Option<String>) -> Result<(String, Option<String>), String> {
+    match branch {
+        Some(b) if std::path::Path::new(&cwd).is_dir() => Ok((cwd, Some(b))),
+        Some(_) => Err(format!("WORKTREE_GONE: el worktree {cwd} ya no existe (mergeado/limpiado) — no se restaura el tile")),
+        None => Ok((cwd, None)),
+    }
+}
+
 // Relanza un worker existente con --resume (al reabrir un workspace).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // la firma ES el contrato IPC con el frontend
@@ -673,21 +690,19 @@ fn worker_launch(
     branch: Option<String>,      // R4: rama del worktree a restaurar (None si no-git)
     identity: Option<control::AgentIdentity>, // con qué se lanzó (persona/skills/modelo/task)
 ) -> Result<AgentLaunch, String> {
-    // R4: si el worker tenía worktree pero ya no existe en disco (fue mergeado/limpiado), no
-    // podemos resumir ahí → caemos a la carpeta del ws sin rama. Si existe, resumimos en él.
     let cwd = paths::strip_verbatim(&cwd);
     let ws_root = paths::strip_verbatim(&ws_root.unwrap_or_else(|| cwd.clone()));
-    let (cwd, branch) = match &branch {
-        Some(b) if std::path::Path::new(&cwd).is_dir() => (cwd, Some(b.clone())),
-        Some(_) => (ws_root.clone(), None), // worktree perdido → carpeta del ws
-        None => (cwd, None),
-    };
+    let (cwd, branch) = restore_worker_cwd(cwd, branch)?;
     // La identidad se REINYECTA. Antes acá iba un AgentOpts::default() —o sea, sin persona ni
     // skills—: al reabrir un workspace, un worker "backend" revivía como un agente genérico. El
     // --resume le devolvía su historial, pero no su rol.
     let ident = identity.unwrap_or_default();
+    // La TAREA también viaja: si el resume degrada a fresco, build_agent la usa como prompt
+    // inicial (el worker arranca con su consigna visible, no un welcome screen mudo). En un
+    // resume logrado build_agent la descarta — el argv queda idéntico al de siempre.
     let spec = engines::build_agent(
-        &engine, state.port, &agent_id, "worker", &cwd, Some(&router_id), Some(session_id), None, &ident.opts(),
+        &engine, state.port, &agent_id, "worker", &cwd, Some(&router_id), Some(session_id),
+        ident.task.as_deref(), &ident.opts(),
     )?;
     // registrar en el roster con su worktree/rama restaurados (así review/merge funcionan tras reabrir)
     state.workers.lock().unwrap().insert(agent_id.clone(), control::WorkerInfo {
@@ -1177,6 +1192,28 @@ mod tests {
             }
         });
         assert!(murio, "el nieto sobrevivió al TerminateJobObject: el job no lo tenía adentro");
+    }
+
+    // Un worker con rama cuyo worktree ya no está en disco (mergeado/limpiado) NO puede caer a la
+    // carpeta del ws: con la reinyección de la tarea re-ejecutaría su consigna SOBRE MAIN (trabajo
+    // ya mergeado, sin aislamiento). Es un Err con WORKTREE_GONE — el frontend lo matchea para no
+    // restaurar el tile. Los otros dos casos siguen como siempre.
+    #[test]
+    fn un_worktree_desaparecido_es_error_no_zombie() {
+        let gone = restore_worker_cwd("Z:/no/existe/mas".into(), Some("hyprdesk/abc".into()));
+        assert!(gone.unwrap_err().contains("WORKTREE_GONE"), "el literal es el contrato con el frontend");
+
+        // sin rama (workspace no-git): el cwd pasa tal cual, exista o no
+        let (cwd, branch) = restore_worker_cwd("Z:/carpeta/del/ws".into(), None).unwrap();
+        assert_eq!((cwd.as_str(), branch), ("Z:/carpeta/del/ws", None));
+
+        // con rama y worktree presente: se resume en él, con su rama
+        let vivo = std::env::temp_dir().join(format!("hd-wt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&vivo).unwrap();
+        let vivo = vivo.to_string_lossy().to_string();
+        let (cwd, branch) = restore_worker_cwd(vivo.clone(), Some("hyprdesk/abc".into())).unwrap();
+        assert_eq!((cwd, branch), (vivo.clone(), Some("hyprdesk/abc".into())));
+        let _ = std::fs::remove_dir_all(&vivo);
     }
 
     // La razón de existir del coalescing: N chunks que llegan juntos salen en UNA emisión, no en N.

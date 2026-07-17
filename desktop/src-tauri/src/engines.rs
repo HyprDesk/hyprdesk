@@ -133,6 +133,9 @@ pub struct LaunchSpec {
     pub capture: bool,               // hay que capturar el session-id (codex/opencode)
     #[serde(rename = "sessionId")]
     pub session_id: Option<String>, // conocido de antemano (claude); None si se captura
+    // false ⟺ se PIDIÓ resume y degradó a fresco (el frontend avisa). Un spawn nuevo (sin resume
+    // pedido) es true a propósito: no hay nada que retomar, no hay nada que avisar.
+    pub resumed: bool,
 }
 
 // Directorio de recursos: el MCP bundleado (self-contained) + los roles. Lo setea la app al
@@ -240,31 +243,56 @@ fn opencode_config(agent_id: &str, role_txt: &str, env: &[(String, String)], ask
     Ok(path.to_string_lossy().to_string())
 }
 
-// ¿Existe realmente el transcript/sesión para poder resumir? (si no, arrancamos fresco).
-fn session_exists(engine: &str, cwd: &str, id: &str) -> bool {
+// Project-dir de claude para un cwd: ~/.claude/projects/<cwd escapado>. Claude Code escapa TODO
+// carácter no-alfanumérico a `-` — no solo separadores. El modelo viejo ("escapa `/`, `\` y `:`")
+// era FALSO y conservaba el PUNTO: para un worker en ~/HyprDesk/.worktrees/… calculábamos
+// …HyprDesk-.worktrees… mientras claude escribía en …HyprDesk--worktrees… → el transcript nunca
+// se encontraba y el resume degradaba en silencio. Mismo escapado en todas las plataformas.
+//
+// strip_verbatim es OBLIGATORIO: el cwd puede venir con el prefijo \\?\ (rutas viejas guardadas
+// por versiones que canonicalizaban). Con él calculábamos --?-E--proj mientras claude escribía
+// en E--proj → mismo síntoma: el agente revivía SIN memoria.
+fn claude_project_dir(cwd: &str) -> PathBuf {
+    let cwd = crate::paths::strip_verbatim(cwd);
+    let escaped: String =
+        cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    home().join(".claude/projects").join(escaped)
+}
+
+// Resuelve el id EFECTIVO a resumir: Some(id) si su transcript/sesión existe; None = arrancar
+// fresco. Para claude hay un rescate extra: si el id pedido no tiene transcript pero el cwd es un
+// worktree de HyprDesk cuyo project-dir tiene EXACTAMENTE UN .jsonl, se resume ESE (un worktree =
+// un worker = su conversación). Rescata las sesiones que el bug del escapado dejó huérfanas: el
+// resume degradaba, build_claude generaba un id fresco y el frontend lo persistía PISANDO el
+// viejo — el tile apunta a un id sin transcript, pero el transcript real sigue ahí, solo.
+fn resolve_resume(engine: &str, cwd: &str, id: String) -> Option<String> {
     match engine {
         "claude" => {
-            // claude escapa el cwd reemplazando separadores por `-`. En Windows además `\` y `:`
-            // (C:\a\b → C--a-b); en Unix solo `/` (original — no tocamos paths que puedan tener `:`).
-            //
-            // strip_verbatim es OBLIGATORIO: el cwd puede venir con el prefijo \\?\ (rutas viejas
-            // guardadas por versiones que canonicalizaban). Con él calculábamos --?-E--proj mientras
-            // claude escribía en E--proj → el transcript no se encontraba y el --resume se saltaba
-            // en silencio: el agente revivía SIN memoria.
+            let dir = claude_project_dir(cwd);
+            if dir.join(format!("{id}.jsonl")).exists() {
+                return Some(id);
+            }
+            // Solo dentro de un worktree nuestro: en una carpeta cualquiera "un solo transcript"
+            // no dice nada (podría ser una conversación ajena al tile). 0 o >1 → no adivinamos.
             let cwd = crate::paths::strip_verbatim(cwd);
-            #[cfg(windows)]
-            let escaped = cwd.replace(['/', '\\', ':'], "-");
-            #[cfg(not(windows))]
-            let escaped = cwd.replace('/', "-");
-            home()
-                .join(".claude/projects")
-                .join(&escaped)
-                .join(format!("{id}.jsonl"))
-                .exists()
+            if !Path::new(&cwd).starts_with(crate::worktree::worktrees_dir()) {
+                return None;
+            }
+            let mut jsonls = std::fs::read_dir(&dir)
+                .ok()?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "jsonl"));
+            match (jsonls.next(), jsonls.next()) {
+                (Some(p), None) => p.file_stem().map(|s| s.to_string_lossy().into_owned()),
+                _ => None,
+            }
         }
-        "codex" => file_with_id_exists(&home().join(".codex/sessions"), id),
-        "opencode" => file_with_id_exists(&home().join(".local/share/opencode/storage"), id),
-        _ => false,
+        "codex" => file_with_id_exists(&home().join(".codex/sessions"), &id).then_some(id),
+        "opencode" => {
+            file_with_id_exists(&home().join(".local/share/opencode/storage"), &id).then_some(id)
+        }
+        _ => None,
     }
 }
 
@@ -449,21 +477,27 @@ pub fn build_agent(
     task: Option<&str>,
     opts: &AgentOpts,
 ) -> Result<LaunchSpec, String> {
-    // Fallback: si nos piden resumir una sesión que ya no existe, arrancamos fresca.
-    let resume_id = match resume_id {
-        Some(id) if session_exists(engine, cwd, &id) => Some(id),
-        _ => None,
-    };
+    // Fallback: si nos piden resumir una sesión que ya no existe (ni se rescata), arrancamos
+    // fresca — pero YA NO en silencio: `resumed=false` viaja al frontend.
+    let pidio_resume = resume_id.is_some();
+    let resume_id = resume_id.and_then(|id| resolve_resume(engine, cwd, id));
+    let degrado = pidio_resume && resume_id.is_none();
+    // La tarea solo viaja si NO se está resumiendo de verdad (la conversación resumida ya la
+    // tiene; re-mandarla sería un turno duplicado). En la degradación es al revés: el worker
+    // fresco SIN su consigna sería un welcome screen mudo — la tarea original va como prompt.
+    let task = if pidio_resume && !degrado { None } else { task };
     let env = mcp_env(port, agent_id, role, cwd, router_id, opts.session);
     let ask = crate::settings::ask_permission(); // modo "preguntar" vs auto (bypass)
     // Rol final = base + memoria (router) + persona (perfil). Se compone una vez acá.
     let role_txt = with_skills(with_persona(role_with_memory(role, cwd)?, opts.persona), opts.skills, role);
-    match engine {
+    let mut spec = match engine {
         "claude" => build_claude(agent_id, &role_txt, &env, resume_id, task, opts, ask),
         "codex" => build_codex(&role_txt, cwd, &env, resume_id, task, opts, ask),
         "opencode" => build_opencode(agent_id, &role_txt, &env, resume_id, task, opts, ask),
         other => Err(format!("motor desconocido: {other}")),
-    }
+    }?;
+    spec.resumed = !degrado;
+    Ok(spec)
 }
 
 fn build_claude(
@@ -510,7 +544,8 @@ fn build_claude(
         argv.push("--model".into());
         argv.push(m.to_string());
     }
-    Ok(LaunchSpec { argv, env: vec![], inject_task: None, capture: false, session_id: Some(sid) })
+    // resumed lo decide build_agent (único que sabe si el resume degradó); acá va el default.
+    Ok(LaunchSpec { argv, env: vec![], inject_task: None, capture: false, session_id: Some(sid), resumed: true })
 }
 
 // Claves de trust para codex. Codex resuelve un worktree a la RAÍZ del repo PRINCIPAL para el trust
@@ -608,6 +643,7 @@ fn build_codex(
         inject_task: None,
         capture: !resume,
         session_id: resume_id,
+        resumed: true, // lo decide build_agent
     })
 }
 
@@ -643,5 +679,102 @@ fn build_opencode(
         inject_task: inject,
         capture: resume_id.is_none(),
         session_id: resume_id,
+        resumed: true, // lo decide build_agent
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Recursos mínimos para que build_agent funcione en tests. RES_DIR es un OnceLock global del
+    // proceso: se setea UNA vez a un temp dir con el rol y un mcp.mjs de mentira (nada más lo
+    // setea en los tests, así que no le pisamos el dir a nadie).
+    fn res_dir_de_test() {
+        static UNA_VEZ: std::sync::Once = std::sync::Once::new();
+        UNA_VEZ.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("hyprdesk-res-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("worker-role.md"), "rol de test").unwrap();
+            std::fs::write(dir.join("hyprdesk-mcp.mjs"), "// mcp de test").unwrap();
+            set_res_dir(dir);
+        });
+    }
+
+    // EL bug: claude escapa TODO carácter no-alfanumérico a `-`, no solo separadores. El punto de
+    // `.worktrees` —donde viven TODOS los workers— sobrevivía en nuestro cálculo pero no en el de
+    // claude, y ningún worker encontraba su transcript. Fixture del formato real de esta máquina.
+    #[test]
+    fn el_escapado_del_project_dir_coincide_con_el_de_claude() {
+        let dir = claude_project_dir(r"C:\Users\x\HyprDesk/.worktrees\h\u");
+        assert_eq!(
+            dir.file_name().unwrap().to_string_lossy(),
+            "C--Users-x-HyprDesk--worktrees-h-u",
+            "el `\\.` de .worktrees son DOS guiones, no `-.`"
+        );
+    }
+
+    // Secuela del bug: el resume degradaba, build_claude generaba un id fresco y el frontend lo
+    // persistía PISANDO el viejo → tiles que apuntan a ids sin transcript. Pero el transcript real
+    // sigue en el project-dir del worktree, solo: un worktree aloja UN worker, así que un único
+    // .jsonl ES su conversación y se rescata. Con ambigüedad (0 o >1) no se adivina.
+    #[test]
+    fn un_transcript_unico_en_el_worktree_rescata_la_sesion_huerfana() {
+        let _h = crate::workspace::tests::TempHome::new();
+        let cwd = crate::worktree::worktrees_dir().join("819617c").join("worker-1");
+        let cwd = cwd.to_string_lossy().to_string();
+        let dir = claude_project_dir(&cwd);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("id-real.jsonl"), "{}").unwrap();
+
+        assert_eq!(
+            resolve_resume("claude", &cwd, "id-pisado".into()),
+            Some("id-real".into()),
+            "el tile apunta a un id pisado, pero el único transcript del worktree es SU conversación"
+        );
+
+        std::fs::write(dir.join("otro.jsonl"), "{}").unwrap();
+        assert_eq!(resolve_resume("claude", &cwd, "id-pisado".into()), None, "dos transcripts: no se adivina");
+
+        // Fuera de un worktree de HyprDesk el rescate no aplica: una carpeta cualquiera con un
+        // solo transcript no dice nada sobre este tile.
+        let afuera = crate::home_dir().join("proyecto-suelto").to_string_lossy().to_string();
+        let dir2 = claude_project_dir(&afuera);
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir2.join("solo.jsonl"), "{}").unwrap();
+        assert_eq!(resolve_resume("claude", &afuera, "id-x".into()), None);
+    }
+
+    // La degradación NO es silenciosa: resumed=false viaja al frontend y la tarea original entra
+    // como prompt inicial (antes el worker revivía fresco Y mudo: welcome screen sin consigna).
+    // Y el resume que HOY funciona sigue idéntico: resumed=true, sin task extra en el argv.
+    #[test]
+    fn la_degradacion_reinyecta_la_tarea_y_no_es_silenciosa() {
+        let _h = crate::workspace::tests::TempHome::new();
+        res_dir_de_test();
+        let cwd = crate::home_dir().join("proyecto").to_string_lossy().to_string();
+        let tarea = "armá la API".to_string();
+
+        // resume pedido, transcript ausente → degrada: fresco, ruidoso y con su consigna
+        let spec = build_agent(
+            "claude", 0, "w1", "worker", &cwd, Some("r1"),
+            Some("id-sin-transcript".into()), Some(&tarea), &AgentOpts::default(),
+        ).unwrap();
+        assert!(!spec.resumed, "degradó: el frontend tiene que enterarse");
+        assert!(spec.argv.contains(&tarea), "la tarea original entra como prompt inicial");
+        assert!(spec.argv.contains(&"--session-id".into()), "arranca fresco");
+        assert!(!spec.argv.contains(&"--resume".into()));
+
+        // resume pedido, transcript PRESENTE → el contrato de siempre, intacto
+        let dir = claude_project_dir(&cwd);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("id-real.jsonl"), "{}").unwrap();
+        let spec = build_agent(
+            "claude", 0, "w1", "worker", &cwd, Some("r1"),
+            Some("id-real".into()), Some(&tarea), &AgentOpts::default(),
+        ).unwrap();
+        assert!(spec.resumed);
+        assert!(spec.argv.contains(&"--resume".into()));
+        assert!(!spec.argv.contains(&tarea), "una conversación resumida ya tiene su tarea: no se duplica");
+    }
 }

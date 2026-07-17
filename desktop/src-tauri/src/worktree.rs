@@ -28,7 +28,9 @@ pub fn is_git_repo(cwd: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn worktrees_dir() -> PathBuf {
+// pub(crate): engines.rs lo usa para saber si un cwd es un worktree nuestro (rescate de
+// transcripts huérfanos) — duplicar el path acá y allá es la forma clásica de que diverjan.
+pub(crate) fn worktrees_dir() -> PathBuf {
     crate::home_dir().join("HyprDesk/.worktrees")
 }
 
