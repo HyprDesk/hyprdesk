@@ -423,6 +423,13 @@ body::before {
   border: none; background: transparent; color: var(--faint); cursor: pointer; transition: all 0.15s;
 }
 .wstab__close:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+/* "+" al final de las tabs: nueva sesión sobre la carpeta del workspace actual */
+.wstabs__new {
+  flex: 0 0 auto; width: 35px; height: 100%; display: grid; place-items: center;
+  border: none; border-right: 1px solid var(--hairline); background: transparent;
+  color: var(--muted); cursor: pointer; transition: background 0.12s, color 0.12s;
+}
+.wstabs__new:hover { color: var(--text); background: var(--hover); }
 
 .ide__body { flex: 1; min-height: 0; display: flex; }
 
@@ -493,8 +500,35 @@ body::before {
   border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: var(--r-lg); padding: 6px 8px; font-size: 13px; outline: none;
 }
 .wsrow__actions { display: flex; gap: 1px; padding-right: 6px; opacity: 0; transition: opacity 0.15s; }
-.wsrow:hover .wsrow__actions { opacity: 1; }
+.wsrow:hover .wsrow__actions, .wsgroup__head:hover .wsrow__actions { opacity: 1; }
 .wsrow__actions--show { opacity: 1; }
+/* botones de acción de la fila (espejo de .welcome__act del home, con clase propia de la sidebar) */
+.wsrow__act {
+  width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--r-md);
+  border: none; background: transparent; color: var(--muted); cursor: pointer; transition: all 0.15s;
+}
+.wsrow__act:hover { color: var(--text); background: var(--hover-2); }
+.wsrow__act--del:hover { color: #e06060; background: rgba(224, 96, 96, 0.12); }
+
+/* grupo: varias sesiones sobre la misma carpeta (header colapsable + sesiones anidadas) */
+.wsgroup { display: flex; flex-direction: column; }
+.wsgroup__head { display: flex; align-items: center; gap: 4px; border-radius: var(--r-md); transition: background 0.12s; }
+.wsgroup__head:hover { background: rgba(255, 255, 255, 0.04); }
+.wsgroup__toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 8px 10px 8px 7px;
+  border: none; background: transparent; color: var(--text); cursor: pointer; text-align: left;
+}
+.wsgroup__toggle svg { flex: 0 0 auto; color: var(--muted); }
+.wsgroup__chev { color: var(--faint); transition: transform 0.12s; }
+.wsgroup__chev--open { transform: rotate(90deg); }
+.wsgroup__add { flex: 0 0 auto; margin-right: 6px; } /* SIEMPRE visible (no hover-reveal) */
+.wsrow--child .wsrow__open { padding: 6px 10px 6px 30px; }
+.wsrow__dot {
+  width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%;
+  border: 1.2px solid var(--faint); background: transparent;
+}
+.wsrow__dot--on { background: var(--accent); border-color: var(--accent); }
+.wsrow__meta { flex: 0 0 auto; font: 10px var(--font-mono); color: var(--faint); white-space: nowrap; }
 .sidebar__newws { flex: 0 0 auto; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--hairline); }
 .sidebar__newws input {
   flex: 1; min-width: 0; background: var(--surface-2); color: var(--text); border: 1px solid var(--hairline);
@@ -575,6 +609,8 @@ body::before {
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
 }
 .selector__brand { font-size: 13px; font-weight: 700; color: var(--router); letter-spacing: 0.01em; }
+/* contexto de la sesión ("X · 2 — carpeta"): que una sesión recién creada se explique sola */
+.selector__ctx { margin-top: 4px; font: 11px var(--font-mono); color: var(--muted); }
 .selector__title { margin-top: 14px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); }
 .selector__sub { margin-top: 6px; font-size: 13px; color: var(--muted); }
 .selector__agents { margin-top: 20px; display: flex; flex-direction: column; gap: 10px; }
@@ -676,8 +712,6 @@ body::before {
 .welcome__item-icon { color: var(--muted); flex: 0 0 auto; display: inline-flex; }
 .welcome__item-name { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .welcome__ext { flex: 0 0 auto; font: 9px var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 2px 5px; }
-/* chip: este item comparte carpeta con otra sesión (el nombre ya distingue "X · 2") */
-.welcome__shared { flex: 0 0 auto; display: inline-flex; align-items: center; color: var(--faint); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 2px 4px; }
 .welcome__item-meta { margin-left: auto; font: 11px var(--font-mono); color: var(--faint); white-space: nowrap; flex: 0 0 auto; }
 .welcome__rename {
   flex: 1; margin: 5px 8px; background: var(--bg); color: var(--text);
@@ -690,6 +724,22 @@ body::before {
 .welcome__act { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--r-md); border: none; background: transparent; color: var(--muted); cursor: pointer; transition: all 0.15s; }
 .welcome__act:hover { color: var(--text); background: var(--hover-2); }
 .welcome__act--del:hover { color: #e06060; background: rgba(224, 96, 96, 0.12); }
+
+/* grupo del home: varias sesiones sobre la misma carpeta (mismo patrón que .wsgroup en la sidebar) */
+.welcome__group { display: flex; flex-direction: column; }
+.welcome__group-head { display: flex; align-items: center; gap: 4px; border-radius: var(--r-lg); transition: background 0.12s; }
+.welcome__group-head:hover { background: var(--hover); }
+.welcome__group-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 9px 10px 9px 7px;
+  border: none; background: none; color: var(--text); cursor: pointer; text-align: left;
+}
+.welcome__group-add { flex: 0 0 auto; margin-right: 6px; } /* SIEMPRE visible (no hover-reveal) */
+.welcome__item--child .welcome__item-open { padding: 7px 10px 7px 32px; }
+.welcome__dot {
+  width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%;
+  border: 1.2px solid var(--faint); background: transparent;
+}
+.welcome__dot--on { background: var(--accent); border-color: var(--accent); }
 
 /* ---------- botón flotante ---------- */
 .fab {
@@ -788,8 +838,6 @@ button.sb-chip:hover { background: var(--hover); color: var(--text); }
 
 /* ==================== ABRIR CARPETA EXTERNA (workspaces enlazados) ==================== */
 .wsrow__ext { flex: 0 0 auto; margin-left: 4px; font-size: 11px; color: var(--faint); }
-/* chip: esta fila comparte carpeta con otra sesión */
-.wsrow__shared { flex: 0 0 auto; margin-left: 4px; display: inline-flex; align-items: center; color: var(--faint); }
 
 /* ==================== MODAL GENÉRICO (Settings, Crear agente) ==================== */
 .modal-overlay {

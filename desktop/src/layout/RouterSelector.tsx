@@ -1,6 +1,7 @@
 // Selector de agente router para una sesión nueva (sin router aún).
 import type { WsSession } from "../types";
 import { useSessionStore } from "../store/sessionStore";
+import { folderBase } from "../store/workspaces";
 import { EngineIcon } from "../EngineIcon";
 
 const ROUTERS = [
@@ -15,6 +16,8 @@ export function RouterSelector({ session: s }: { session: WsSession }) {
     <div className="selector selector--inline">
       <div className="selector__card">
         <div className="selector__brand">{s.meta.name}</div>
+        {/* sesión + carpeta: que una sesión recién creada ("X · 2") se explique sola */}
+        <div className="selector__ctx">{s.meta.name} — {folderBase(s.meta.folder)}</div>
         <div className="selector__title">Elegí tu agente router</div>
         <div className="selector__sub">Vas a hablar con él; delega workers reales por vos.</div>
         <div className="selector__agents">

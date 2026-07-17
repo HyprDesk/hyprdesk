@@ -40,6 +40,9 @@ export type SkillInfo = { name: string; summary: string };
 export type AgentLaunch = {
   agentId: string; engine: string; argv: string[]; env: [string, string][];
   injectTask: string | null; capture: boolean; sessionId: string | null; cwd: string; branch?: string | null;
+  // false ⟺ se pidió resume y DEGRADÓ a sesión fresca (transcript no encontrado; el backend ya
+  // re-inyectó la tarea original). Opcional para tolerar backend viejo: `!== false` = sin aviso.
+  resumed?: boolean;
 };
 
 export type Rect = { x: number; y: number; w: number; h: number };

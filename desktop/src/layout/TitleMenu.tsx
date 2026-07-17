@@ -6,18 +6,22 @@ import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { hk } from "../platform";
 import { runMenuAction } from "../commands/menuActions";
+import { useSessionStore } from "../store/sessionStore";
 
 type Item = "sep" | { label: string; hint?: string; run: () => void };
 
 export function TitleMenu() {
   const win = useMemo(() => getCurrentWindow(), []);
   const [open, setOpen] = useState<string | null>(null);
+  // "Nueva sesión del workspace" solo tiene sentido con un workspace actual (oculto si no hay).
+  const hasWs = useSessionStore((s) => s.sessions.some((x) => x.meta.id === s.currentId));
   const exec = (cmd: string) => () => { document.execCommand(cmd); };
   const paste = () => { navigator.clipboard.readText().then((t) => document.execCommand("insertText", false, t)).catch(() => {}); };
 
   const menus: { label: string; items: Item[] }[] = [
     { label: "Archivo", items: [
       { label: "Nuevo workspace", hint: hk("N"), run: () => runMenuAction("new-workspace") },
+      ...(hasWs ? [{ label: "Nueva sesión del workspace", run: () => runMenuAction("new-session") } as Item] : []),
       { label: "Abrir carpeta…", hint: hk("O"), run: () => runMenuAction("open-folder") },
       "sep",
       { label: "Nueva ventana", run: () => runMenuAction("new-window") },
