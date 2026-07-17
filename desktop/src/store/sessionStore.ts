@@ -14,6 +14,8 @@ async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState, prof
   let rId: string | null = null;
   let err: string | null = null;
   let restoreFailed = 0; // workers guardados que no se pudieron resumir (visibilidad al usuario)
+  const noHistory: string[] = []; // resume degradado a fresco (el backend ya re-inyectó su tarea)
+  const merged: string[] = []; // WORKTREE_GONE: su rama ya se mergeó y limpió → no hay qué restaurar
   const routerTile = saved.tiles.find((t) => t.role === "router");
   if (routerTile) {
     try {
@@ -22,6 +24,7 @@ async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState, prof
       });
       next.push(tileFromLaunch(r, "router", routerTile.title || `router · ${routerTile.engine}`));
       rId = r.agentId;
+      if (r.resumed === false) noHistory.push(routerTile.title || "el router");
     } catch (e) { err = String(e); }
   }
   for (const t of saved.tiles.filter((x) => x.role === "worker" && (!x.kind || x.kind === "terminal") && x.sessionId)) {
@@ -42,11 +45,19 @@ async function buildRestoredSession(meta: WorkspaceMeta, saved: SavedState, prof
       wt.persona = t.persona; wt.model = t.model; wt.effort = t.effort;
       wt.task = t.task; wt.skills = t.skills; wt.profileId = t.profileId;
       next.push(wt);
-    } catch { restoreFailed++; }
+      if (w.resumed === false) noHistory.push(t.name || t.title);
+    } catch (e) {
+      // Worker ya mergeado y limpiado: NO es un fallo de restore — su tile se descarta a propósito.
+      if (String(e).includes("WORKTREE_GONE")) merged.push(t.name || t.title);
+      else restoreFailed++;
+    }
   }
-  if (restoreFailed > 0) {
-    useUiStore.getState().setToast(`⚠️ ${restoreFailed} worker(s) no se pudieron restaurar (sesión no encontrada)`);
-  }
+  // Un solo toast (el slot es único: se pisarían entre sí); cada situación con su mensaje.
+  const notices: string[] = [];
+  if (noHistory.length) notices.push(`⚠️ ${noHistory.join(", ")} arrancó sin su historial (transcript no encontrado)`);
+  if (merged.length) notices.push(`${merged.join(", ")} ya fue mergeado; su terminal no se restaura`);
+  if (restoreFailed > 0) notices.push(`⚠️ ${restoreFailed} worker(s) no se pudieron restaurar (sesión no encontrada)`);
+  if (notices.length) useUiStore.getState().setToast(notices.join(" · "));
   for (const t of saved.tiles.filter((x) => x.kind === "browser")) {
     next.push({ id: t.id, title: t.title, role: "worker", kind: t.kind, url: t.url });
   }
@@ -336,6 +347,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         get().updateSession(cur.meta.id, (s) => ({
           ...s, terms: s.terms.map((x) => (x.id === id ? nt : x)), routerId: r.agentId, activeId: r.agentId,
         }));
+        if (r.resumed === false) useUiStore.getState().setToast(`⚠️ ${t.title} arrancó sin su historial (transcript no encontrado)`);
       } else {
         const w = await invoke<AgentLaunch>("worker_launch", {
           engine: t.engine || "claude", agentId: t.id, sessionId: t.sessionId,
@@ -348,9 +360,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         nt.persona = t.persona; nt.model = t.model; nt.effort = t.effort;
         nt.task = t.task; nt.skills = t.skills; nt.profileId = t.profileId;
         get().updateSession(cur.meta.id, (s) => ({ ...s, terms: s.terms.map((x) => (x.id === id ? nt : x)), activeId: nt.id }));
+        if (w.resumed === false) useUiStore.getState().setToast(`⚠️ ${t.name || t.title} arrancó sin su historial (transcript no encontrado)`);
       }
     } catch (e) {
-      useUiStore.getState().setToast(`No pude revivir "${t.title}": ${String(e)}`);
+      // Worktree ya mergeado y limpiado: no hay nada que revivir — mensaje específico, no el genérico.
+      if (String(e).includes("WORKTREE_GONE")) useUiStore.getState().setToast(`${t.name || t.title} ya fue mergeado; su terminal no se restaura`);
+      else useUiStore.getState().setToast(`No pude revivir "${t.title}": ${String(e)}`);
     }
   },
 
