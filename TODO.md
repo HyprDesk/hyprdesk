@@ -22,8 +22,6 @@ What's left, in rough priority order. Only things that are **actually missing** 
 
 - [ ] **The MCP server dies mid-session, and we don't know why.** The agent sees `Transport closed`; the `node` process is simply gone. Seen on **claude and codex** while the agent itself was still alive and working — a router in a real session announced *"the HyprDesk MCP disconnected, so I'll integrate with git directly"*. **Not** caused by a failing tool call (proven: the server survives a call against a dead control server and returns a clean error). The instrumentation exists and is wired: `~/HyprDesk/logs/mcp-<agent>.log` records the exit code and any uncaught exception (`hyprdesk-mcp.mjs:33-43`). **Next time it happens, read that log.** Nothing else to build until then.
 
-- [ ] **Terminal search.** Scrollback is configurable now (`termScrollback`, default 1000, hot-applied). Search is not: `@xterm/addon-search` isn't installed and `TerminalTile` has no find UI. A long agent run is a haystack, and the interesting line is always the one that scrolled past.
-
 - [ ] **A second playbook — from a real run, not invented.** `landing-3d` works because it was transcribed from a project we actually shipped. A playbook that didn't come out of a run is an opinion. Candidates: an API/backend build, a migration, an audit.
 
 - [ ] **The OpenCode logo reads as a broken-image glyph** at 16px (`src/assets/engines/opencode.png` is a black tile with a hollow white rectangle). Redraw it as an inline SVG, like `BrandMark` — `EngineIcon.tsx` renders four `<img>`, so it'd be the first one that isn't a raster.
@@ -33,8 +31,6 @@ What's left, in rough priority order. Only things that are **actually missing** 
 ---
 
 ## Latent traps (not urgent, will bite eventually)
-
-- [ ] **Windows argv ceiling.** The composed role travels on the **command line** — `claude --append-system-prompt` (`engines.rs:536`) and `codex -c developer_instructions=` (`engines.rs:623`). `CreateProcess` cuts at ~32.767 chars. A worker sits at ~8 KB today, comfortable — but a fat role + several default-on skills + a profile persona walks toward 12-15 KB, and it will fail **only on Windows, only with certain profiles**. OpenCode is already safe: it writes the role to a temp file (`engines.rs:227`). The fix is to get the role off argv for the other two — note that claude's `--system-prompt-file` **replaces** the default prompt rather than appending, so it is not a drop-in; check whether `--settings <path>` can carry it instead.
 
 - [ ] **Every worker pays for every user MCP.** Dropping `--strict-mcp-config` was right — an agent inside HyprDesk shouldn't be able to do *less* than one outside (`engines.rs:529`). But one user MCP with 43 tools is 43 tool schemas in **each** agent's context, multiplied by every worker in the squad. If it starts to hurt, the fix is a Settings toggle ("agents inherit my MCP servers"), not going back to isolating them by default.
 
@@ -59,9 +55,9 @@ Not commitments — the shortlist of what would be worth building if the beta la
 ## Known sharp edges
 
 - `cargo fmt` is not enforced — the compact Rust style is deliberate, but formatting drifts by hand.
-- The frontend bundle is ~790 KB after splitting CodeMirror out (it was 1.4 MB). xterm is the bulk of what's left, and it can't be split the same way — the terminal *is* the first screen. Note that the split is silent to break: a plain `import` from `@codemirror/*` anywhere outside `src/editor/codemirror.ts` folds the chunk back in without a single warning.
+- The frontend bundle is ~825 KB after splitting CodeMirror out (it was 1.4 MB; terminal search added ~33 KB). xterm is the bulk of what's left, and it can't be split the same way — the terminal *is* the first screen. Note that the split is silent to break: a plain `import` from `@codemirror/*` anywhere outside `src/editor/codemirror.ts` folds the chunk back in without a single warning.
 - **The installers are unsigned.** Gatekeeper (macOS) and SmartScreen (Windows) both warn on first launch; the README says how to get past it. Signing needs a paid Apple / Microsoft developer account.
-- The frontend has exactly one test (`BrowserTile.test.ts`). The backend has ~1400 lines of tests. That ratio is a choice — the backend is where the data loss lives — but it means a UI regression ships silently.
+- The frontend has two test files (`BrowserTile.test.ts`, `store/sessionStore.test.ts`) against ~1400 lines of backend tests. The ratio is a choice — the backend is where the data loss lives — but a UI regression still ships silently. The stores are testable without a DOM (see `src/test-setup.ts`: no jsdom, just the `localStorage` that `uiStore` reads on import); components are not, and nothing covers them.
 
 ---
 
