@@ -2,7 +2,7 @@
 
 > Mapa técnico del repo, escrito para que un agente (o un humano nuevo) llegue a productivo sin releer todo.
 > **No reemplaza a `AGENTS.md`** (las reglas de cómo trabajar acá) ni a `docs/ARCHITECTURE.md` (el porqué del backend). Esto es el *dónde está cada cosa*.
-> Estado del mapa: commit `7b0ebe9` · 2026-07-16 · versión `0.1.0` (beta, sin firmar).
+> Estado del mapa: commit `b96cb0d` · 2026-07-24 · versión `0.1.0` (beta, sin firmar).
 
 ---
 
@@ -62,7 +62,7 @@ Router lee el reporte → review_worker (diff) → merge_worker (merge --no-ff)
 | Archivo | LOC | Responsabilidad |
 |---|---|---|
 | `lib.rs` | 1273 | **PtyManager**: PTYs reales, hilos reader/flusher/waiter, `Reaper` (killpg en Unix / Job Object en Windows), lanzamiento de router y workers, registro de los 37 comandos, menú nativo |
-| `control.rs` | 1020 | **El túnel**: servidor `tiny_http`, roster de workers/routers/perfiles, `inject`, auth por token |
+| `control.rs` | 1030 | **El túnel**: servidor `tiny_http`, roster de workers/routers/perfiles, `inject`, auth por token |
 | `engines.rs` | 780 | Adaptadores claude / codex / opencode: argv, env, config MCP, rol+persona+skills+memoria, resume y captura de session-id |
 | `workspace.rs` | 777 | Índice de workspaces, estado persistido por (carpeta, sesión), migraciones, recuperación |
 | `worktree.rs` | 273 | Worktrees por worker, review, merge, GC de huérfanos |
@@ -70,7 +70,7 @@ Router lee el reporte → review_worker (diff) → merge_worker (merge --no-ff)
 | `agent_usage.rs` | 229 | % de cuota usada de Codex y Claude leyendo el token OAuth del propio CLI, con caché + backoff de 5 min |
 | `paths.rs` | 120 | `hash_key`, `session_key`, `strip_verbatim`, `write_atomic` |
 | `fsops.rs` | 56 | `read_file` / `write_file` / `list_dir` para el editor |
-| `browser.rs` | 240 | Webview nativa hija (feature `unstable` de Tauri) para el tile de navegador, y el puente por el que un agente lo mira (`eval_with_callback` + captura nativa) |
+| `browser.rs` | 306 | Webview nativa hija (feature `unstable` de Tauri) para el tile de navegador, y el puente por el que un agente lo mira (`eval_with_callback` + captura nativa) |
 | `memory.rs` | 32 | Memoria del router, por **carpeta** (compartida entre sesiones), en `~/HyprDesk/.memory/<hash>.md` |
 | `main.rs` | 6 | Entry point |
 
