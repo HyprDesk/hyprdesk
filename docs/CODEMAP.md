@@ -2,7 +2,7 @@
 
 > Mapa técnico del repo, escrito para que un agente (o un humano nuevo) llegue a productivo sin releer todo.
 > **No reemplaza a `AGENTS.md`** (las reglas de cómo trabajar acá) ni a `docs/ARCHITECTURE.md` (el porqué del backend). Esto es el *dónde está cada cosa*.
-> Estado del mapa: commit `b96cb0d` · 2026-07-24 · versión `0.1.0` (beta, sin firmar).
+> Estado del mapa: commit `710791f` · 2026-07-24 · versión `0.1.0` (beta, sin firmar).
 
 ---
 
