@@ -721,6 +721,60 @@ fn handle_request(mut req: tiny_http::Request, app: AppHandle, state: ControlSta
                 ));
             }
         }
+        // ── El agente mira lo que construyó ────────────────────────────────────────────────────
+        // Sin estas tres, un worker que quiere VER su página se instala Playwright por su cuenta:
+        // de ahí salieron los cuatro chrome-headless-shell que quedaron pidiendo frames WebGL a
+        // 60fps durante horas. El tile ya existía; lo que faltaba era que el agente lo alcanzara.
+        "/open_url" => {
+            let body = read_body(&mut req);
+            let v = serde_json::from_str::<serde_json::Value>(&body).unwrap_or(json!({}));
+            let agent = v.get("agent").and_then(|a| a.as_str()).unwrap_or("").to_string();
+            let url = v.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
+            // El tile se abre en la sesión del ROUTER del que pide: un worker no tiene workspace
+            // propio, vive en el de su router. Un router pide para sí mismo.
+            let router = if routers.lock().unwrap().contains_key(&agent) { Some(agent.clone()) } else { None }
+                .or_else(|| workers.lock().unwrap().get(&agent).map(|w| w.router_id.clone()))
+                .or_else(|| state.sole_router());
+            let result = match router {
+                _ if url.is_empty() => json!({ "ok": false, "error": "url vacía" }),
+                None => json!({ "ok": false, "error": "no encuentro el workspace de ese agente" }),
+                // El tile lo monta el FRONTEND al recibir el evento, así que esperar a que la
+                // webview exista es parte del contrato de open_url. Si nunca aparece es que el
+                // workspace ya tiene sus 9 tiles, o que ese agente no es de esa sesión.
+                Some(router) => match crate::browser::abrir(&app, &agent, &router, &url, std::time::Duration::from_secs(20)) {
+                    Ok(page) => json!({ "ok": true, "page": page }),
+                    Err(e) => json!({ "ok": false, "error": e }),
+                },
+            };
+            let _ = req.respond(json_response(result.to_string()));
+        }
+        "/read_page" => {
+            let body = read_body(&mut req);
+            let v = serde_json::from_str::<serde_json::Value>(&body).unwrap_or(json!({}));
+            let agent = v.get("agent").and_then(|a| a.as_str()).unwrap_or("").to_string();
+            let selector = v.get("selector").and_then(|s| s.as_str());
+            let result = crate::browser::leer(&app, &agent, selector)
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e }));
+            let _ = req.respond(json_response(result.to_string()));
+        }
+        "/screenshot" => {
+            let body = read_body(&mut req);
+            let v = serde_json::from_str::<serde_json::Value>(&body).unwrap_or(json!({}));
+            let agent = v.get("agent").and_then(|a| a.as_str()).unwrap_or("").to_string();
+            // El PNG va a disco y la tool devuelve la RUTA: los agentes leen rutas de imágenes (es
+            // lo mismo que hace paste_clipboard con una imagen del portapapeles), y mandarle el
+            // base64 por el túnel le comería el contexto que justamente queremos ahorrarle.
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let destino = crate::home_dir().join("HyprDesk").join("shots").join(format!("{agent}-{ms}.png"));
+            let result = match crate::browser::capturar(&app, &agent, destino.clone(), std::time::Duration::from_secs(20)) {
+                Ok(()) => json!({ "ok": true, "path": destino.to_string_lossy() }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            };
+            let _ = req.respond(json_response(result.to_string()));
+        }
         _ => { let _ = req.respond(Response::from_string("not found").with_status_code(404)); }
     }
 }

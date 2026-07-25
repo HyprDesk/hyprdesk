@@ -8,7 +8,7 @@ import { TerminalTile } from "../TerminalTile";
 import { BrowserTile } from "../BrowserTile";
 import { FileTile } from "../FileTile";
 import type { Term, WsSession } from "../types";
-import { computeLayout } from "../store/sessionModel";
+import { computeLayout, isAgentBrowser } from "../store/sessionModel";
 import { useSessionStore } from "../store/sessionStore";
 import { useUiStore } from "../store/uiStore";
 import { hk } from "../platform";
@@ -140,7 +140,7 @@ export function TileGrid({ session: s }: { session: WsSession }) {
           ) : t.kind === "browser" ? (
             <BrowserTile
               id={t.id} title={t.title} active={s.activeId === t.id} canClose={t.role === "worker"}
-              maximized={s.maxId === t.id} url={t.url}
+              maximized={s.maxId === t.id} url={t.url} native={isAgentBrowser(t.id)}
               hidden={paletteOpen || settingsOpen || createAgentOpen || s.meta.id !== currentId || (s.maxId != null && s.maxId !== t.id)}
               onFocus={setActive} onClose={closeTerminal} onToggleMax={toggleMax}
             />

@@ -775,8 +775,12 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "block2",
  "image",
  "libc",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "portable-pty",
  "serde",
  "serde_json",
@@ -787,6 +791,8 @@ dependencies = [
  "tauri-plugin-opener",
  "tiny_http",
  "uuid",
+ "webview2-com",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
 ]
 

@@ -1030,7 +1030,7 @@ pub fn run() {
             fsops::read_file, fsops::write_file, fsops::list_dir,
             settings::load_settings, settings::save_settings, settings::run_assistant, settings::list_models, settings::glm_usage,
             agent_usage::codex_usage, agent_usage::claude_usage,
-            browser::browser_open, browser::browser_bounds, browser::browser_close
+            browser::browser_open, browser::browser_bounds, browser::browser_navigate, browser::browser_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
