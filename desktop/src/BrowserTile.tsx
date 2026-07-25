@@ -13,6 +13,7 @@ type Props = {
   maximized: boolean;
   url?: string;
   hidden?: boolean; // forzar ocultar la webview nativa (modal abierto, etc.)
+  native?: boolean; // webview nativa SIEMPRE, aunque sea localhost (tile de un agente)
   onFocus: (id: string) => void;
   onClose: (id: string) => void;
   onToggleMax: (id: string) => void;
@@ -59,16 +60,33 @@ function isExternalUrl(u: string): boolean {
   }
 }
 
-export function BrowserTile({ id, title, active, canClose, maximized, url, hidden, onFocus, onClose, onToggleMax }: Props) {
+export function BrowserTile({ id, title, active, canClose, maximized, url, hidden, native, onFocus, onClose, onToggleMax }: Props) {
   const [addr, setAddr] = useState(url ?? "");
   const [src, setSrc] = useState(normalize(url ?? ""));
   const [nonce, setNonce] = useState(0);        // fuerza remount del iframe (reload)
   const [doc, setDoc] = useState<string | null>(null); // srcDoc para file:// (WKWebView bloquea iframes file://)
   const frameRef = useRef<HTMLIFrameElement>(null);
   const nativeRef = useRef<HTMLDivElement>(null); // placeholder donde flota la webview nativa
-  const external = isExternalUrl(src);
+  // Un tile de agente va SIEMPRE por webview nativa, incluso apuntando a localhost: read_page y
+  // screenshot le hablan a esa webview desde Rust, y un <iframe> a otro origen no se puede leer ni
+  // desde la propia app. Con iframe las tools quedarían mudas justo en el caso más común (el dev
+  // server del worker), y sin ningún error visible.
+  const external = native ? !!src : isExternalUrl(src);
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
+  // La webview nativa se abre con la url del momento y después NO se recrea (se la navega), así que
+  // el efecto la lee de un ref en vez de tenerla en sus deps.
+  const srcRef = useRef(src);
+  srcRef.current = src;
+  const openedRef = useRef(false);
+
+  // El backend navega la webview de un agente por su cuenta (open_url) y avisa por este prop. Solo
+  // sincronizamos lo que se MUESTRA: la webview ya está donde tiene que estar, y tocar `src` en el
+  // efecto de abajo la recrearía al pedo.
+  useEffect(() => {
+    const u = normalize(url ?? "");
+    if (u) { setAddr(u); setSrc(u); }
+  }, [url]);
 
   // file:// → leemos el HTML y lo inyectamos por srcDoc (funciona con HTML self-contained).
   useEffect(() => {
@@ -92,7 +110,6 @@ export function BrowserTile({ id, title, active, canClose, maximized, url, hidde
     const label = `browser-${id}`;
     let raf = 0;
     let corriendo = false;
-    let opened = false;
     let last = "";
 
     const tick = () => {
@@ -105,7 +122,7 @@ export function BrowserTile({ id, title, active, canClose, maximized, url, hidde
         const key = `${b.x},${b.y},${b.w},${b.h}`;
         if (key !== last) {
           last = key;
-          if (!opened) { opened = true; invoke("browser_open", { label, url: src, ...b }).catch(() => {}); }
+          if (!openedRef.current) { openedRef.current = true; invoke("browser_open", { label, url: srcRef.current, ...b }).catch(() => {}); }
           else invoke("browser_bounds", { label, ...b }).catch(() => {});
         }
       }
@@ -121,13 +138,23 @@ export function BrowserTile({ id, title, active, canClose, maximized, url, hidde
     return () => {
       parar();
       document.removeEventListener("visibilitychange", onVis);
+      openedRef.current = false;
       invoke("browser_close", { label }).catch(() => {});
     };
+    // `src` NO va en las deps: cambiar de página se resuelve navegando (ver `ir`), no destruyendo la
+    // webview. Cerrar y abrir son dos comandos async sueltos, y el cierre del viejo podía aterrizar
+    // DESPUÉS de la apertura del nuevo: la webview recién creada moría al nacer y el tile quedaba
+    // mudo para siempre — el loop de bounds ya la daba por abierta y no la reabría nunca.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, src, external, nonce]);
+  }, [id, external]);
 
-  const go = () => { const u = normalize(addr); setSrc(u); setAddr(u); setNonce((n) => n + 1); };
-  const reload = () => setNonce((n) => n + 1);
+  // Navegar: la webview nativa se mueve sola; el iframe se remonta con una key nueva.
+  const ir = (u: string) => {
+    if (external && openedRef.current) invoke("browser_navigate", { label: `browser-${id}`, url: u }).catch(() => {});
+    else setNonce((n) => n + 1);
+  };
+  const go = () => { const u = normalize(addr); setSrc(u); setAddr(u); ir(u); };
+  const reload = () => ir(src);
   const back = () => { try { frameRef.current?.contentWindow?.history.back(); } catch { /* cross-origin */ } };
   const fwd = () => { try { frameRef.current?.contentWindow?.history.forward(); } catch { /* cross-origin */ } };
   const ext = () => { if (src) openUrl(src).catch(() => {}); };

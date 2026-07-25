@@ -44,6 +44,20 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+# El screenshot del tile: Tauri v2 no expone captura de webview, así que se baja a
+# ICoreWebView2::CapturePreview. Las dos ya las trae tauri (webview2-com 0.38 / windows 0.61.3) y
+# las versiones tienen que coincidir CLAVADAS: PlatformWebview::controller() devuelve un tipo de
+# webview2-com, y dos copias del crate serían dos tipos distintos que no se hablan.
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
+# Lo mismo en macOS: WKWebView.takeSnapshot, y NSBitmapImageRep para bajarlo a PNG (NSImage no sabe
+# escribir PNG). Todas viven ya en el lock — las trae tauri-runtime-wry.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKSnapshotConfiguration", "block2"] }
 
 
 # El binario que shippeás. Sin esto van los defaults de cargo, que priorizan tiempo de compilación

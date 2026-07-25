@@ -4,6 +4,13 @@ import type { AgentIdentity, AgentLaunch, Profile, Rect, Role, SavedState, Term,
 export const MAX_TILES = 9;
 export const HOSTS = ["dev@worker", "build@worker", "test@worker"];
 
+// El tile de navegador que maneja un agente por MCP (open_url / read_page / screenshot). El id es
+// determinístico A PROPÓSITO: el backend le habla a la webview `browser-<id>` sin que el frontend
+// le tenga que contestar cuál creó (ver `label()` en src-tauri/src/browser.rs). Si cambia acá,
+// cambia allá. Y como el id se persiste con el tile, sobrevive a reabrir el workspace.
+export const agentBrowserId = (agentId: string) => `agent-${agentId}`;
+export const isAgentBrowser = (tileId: string) => tileId.startsWith("agent-");
+
 // Convierte un AgentLaunch (del backend) en los campos de un tile.
 export function tileFromLaunch(l: AgentLaunch, role: Role, title: string): Term {
   return {

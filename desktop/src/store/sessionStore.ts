@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import type { WorkspaceMeta } from "./workspaces";
 import type { AgentLaunch, Profile, SavedState, Stage, Term, WsSession } from "../types";
-import { HOSTS, MAX_TILES, identityOf, savedStateOf, tileFromLaunch } from "./sessionModel";
+import { HOSTS, MAX_TILES, agentBrowserId, identityOf, savedStateOf, tileFromLaunch } from "./sessionModel";
 import { useUiStore } from "./uiStore";
 
 // Revive una sesión guardada: relanza router + workers con --resume, recrea tiles de archivo/navegador.
@@ -111,6 +111,7 @@ type SessionState = {
 
   restartTile: (id: string) => Promise<void>;
   addWorkerTile: (routerId: string, tile: Term) => void;
+  openAgentBrowser: (routerId: string, agentId: string, url: string) => void;
   setTileSession: (agentId: string, sessionId: string) => void;
   addPreview: (folder: string, url: string) => void;
 };
@@ -374,6 +375,27 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (s.routerId !== routerId) return s;
       if (s.terms.length >= MAX_TILES) return s;
       return { ...s, terms: [...s.terms, tile], activeId: tile.id, maxId: null };
+    }),
+  })),
+
+  // El agente pidió mirar una página (open_url). UN tile por agente, reutilizado: uno nuevo por URL
+  // llenaría los 9 slots en tres navegaciones. Sobre un tile que ya existe esto solo actualiza la
+  // url —para que se persista y para que la barra de direcciones no mienta—: la webview la navega
+  // el backend, que es el único que sabe cuándo terminó. Y NO se toca `gen`: remontar el tile
+  // destruye la webview, y recrearla es la carrera que dejaba el tile mudo.
+  openAgentBrowser: (routerId, agentId, url) => set((st) => ({
+    sessions: st.sessions.map((s) => {
+      if (s.routerId !== routerId) return s;
+      const id = agentBrowserId(agentId);
+      let title = url;
+      try { title = new URL(url).host || url; } catch { /* la webview dirá qué pasa */ }
+      const previo = s.terms.find((t) => t.id === id);
+      if (previo) {
+        return { ...s, activeId: id, terms: s.terms.map((t) => (t.id === id ? { ...t, url, title } : t)) };
+      }
+      if (s.terms.length >= MAX_TILES) return s; // sin lugar: open_url falla con su propio error
+      const t: Term = { id, title, role: "worker", kind: "browser", url };
+      return { ...s, terms: [...s.terms, t], activeId: id, maxId: null };
     }),
   })),
 

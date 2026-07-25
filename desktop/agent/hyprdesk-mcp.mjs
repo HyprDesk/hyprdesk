@@ -471,6 +471,80 @@ if (ROLE === "router") {
   );
 }
 
+// ── Mirar el navegador ──────────────────────────────────────────────────────
+// Van para LOS DOS roles (a diferencia de todo lo de arriba): el que necesita ver lo que construyó
+// es sobre todo el worker. Sin esto se instalaba Playwright por su cuenta y dejaba Chromes colgados.
+server.registerTool(
+  "open_url",
+  {
+    title: "Abrir una URL en tu tile de navegador",
+    description:
+      "Abre (o re-navega) TU tile de navegador dentro de HyprDesk y espera a que la página cargue. " +
+      "Es un navegador de verdad, visible para el usuario, no un headless. Usalo para MIRAR lo que " +
+      "construiste: tu dev server corre en el puerto que te tocó (variable PORT). " +
+      "NO instales Playwright/Puppeteer para esto: dejan Chromes huérfanos comiéndose la máquina.",
+    inputSchema: {
+      url: z.string().describe("La URL a abrir (ej. 'http://localhost:3100' con TU puerto, o una URL externa)."),
+    },
+  },
+  async ({ url }) => {
+    try {
+      const r = await post("/open_url", { agent: AGENT_ID, url }, 40_000);
+      if (!r.ok) return err(r.error || "no se pudo abrir la página");
+      const p = r.page || {};
+      const aviso = p.state === "complete" ? "" : " (la página todavía estaba cargando; leela igual si te sirve)";
+      return ok(`Abierto ${p.url || url} — "${p.title || "sin título"}"${aviso}. Leelo con read_page o sacale una captura con screenshot.`);
+    } catch (e) {
+      return err(`Error abriendo la página: ${e.message}`);
+    }
+  }
+);
+
+server.registerTool(
+  "read_page",
+  {
+    title: "Leer el texto de la página abierta en tu tile",
+    description:
+      "Devuelve el TEXTO RENDERIZADO (lo que ve un humano, no el HTML) de la página abierta con " +
+      "open_url. Si es largo se recorta: pasá un `selector` CSS para leer solo la parte que te " +
+      "importa ('main', '#app .error', 'nav') en vez de tragarte la página entera.",
+    inputSchema: {
+      selector: z.string().optional().describe("Selector CSS a leer. Por defecto, el body entero."),
+    },
+  },
+  async ({ selector }) => {
+    try {
+      const r = await post("/read_page", { agent: AGENT_ID, selector });
+      if (!r.ok) return err(r.error || "no se pudo leer la página");
+      const corte = r.cut ? `\n\n[recortado: son ${Math.round(r.cut / 1024)} KB en total — pedí un selector CSS más chico para ver el resto]` : "";
+      return ok(`"${r.title}" (${r.url}):\n\n${r.text || "(la página no tiene texto visible)"}${corte}`);
+    } catch (e) {
+      return err(`Error leyendo la página: ${e.message}`);
+    }
+  }
+);
+
+server.registerTool(
+  "screenshot",
+  {
+    title: "Sacarle una captura a la página abierta en tu tile",
+    description:
+      "Captura la página abierta con open_url a un PNG y devuelve su RUTA (podés leer esa imagen). " +
+      "Usalo para verificar lo VISUAL —layout, espaciados, si algo quedó tapado—: eso no se ve en " +
+      "el texto de read_page ni en un typecheck.",
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const r = await post("/screenshot", { agent: AGENT_ID }, 40_000);
+      if (!r.ok) return err(r.error || "no se pudo capturar la página");
+      return ok(`Captura guardada en ${r.path} — leé esa imagen para verla.`);
+    } catch (e) {
+      return err(`Error capturando la página: ${e.message}`);
+    }
+  }
+);
+
 // El agente terminó el handshake MCP → EL TÚNEL EXISTE. Es el único momento en que sabemos que sus
 // tools ya están en la mesa. La app espera esta señal para inyectarle la tarea a un worker: antes
 // dormía 6 segundos a ojo y le hablaba, ganara o perdiera la carrera contra el arranque del MCP.

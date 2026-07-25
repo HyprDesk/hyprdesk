@@ -26,6 +26,10 @@ export function useBackendEvents() {
         t.task = p.task; t.skills = p.skills; t.profileId = p.profileId;
         ss().addWorkerTile(p.router, t);
       }));
+      // un agente pidió abrir una página (open_url): el tile se monta en la sesión de SU router.
+      unsubs.push(await listen<{ agentId: string; router: string; url: string }>("agent-browser", (e) => {
+        ss().openAgentBrowser(e.payload.router, e.payload.agentId, e.payload.url);
+      }));
       // session-id capturado de codex/opencode → completar el tile (para persistir).
       unsubs.push(await listen<{ agentId: string; sessionId: string }>("agent-session", (e) => {
         ss().setTileSession(e.payload.agentId, e.payload.sessionId);
