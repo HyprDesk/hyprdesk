@@ -62,7 +62,7 @@ Router lee el reporte → review_worker (diff) → merge_worker (merge --no-ff)
 | Archivo | LOC | Responsabilidad |
 |---|---|---|
 | `lib.rs` | 1273 | **PtyManager**: PTYs reales, hilos reader/flusher/waiter, `Reaper` (killpg en Unix / Job Object en Windows), lanzamiento de router y workers, registro de los 37 comandos, menú nativo |
-| `control.rs` | 855 | **El túnel**: servidor `tiny_http`, roster de workers/routers/perfiles, `inject`, auth por token |
+| `control.rs` | 1020 | **El túnel**: servidor `tiny_http`, roster de workers/routers/perfiles, `inject`, auth por token |
 | `engines.rs` | 780 | Adaptadores claude / codex / opencode: argv, env, config MCP, rol+persona+skills+memoria, resume y captura de session-id |
 | `workspace.rs` | 777 | Índice de workspaces, estado persistido por (carpeta, sesión), migraciones, recuperación |
 | `worktree.rs` | 273 | Worktrees por worker, review, merge, GC de huérfanos |
@@ -70,7 +70,7 @@ Router lee el reporte → review_worker (diff) → merge_worker (merge --no-ff)
 | `agent_usage.rs` | 229 | % de cuota usada de Codex y Claude leyendo el token OAuth del propio CLI, con caché + backoff de 5 min |
 | `paths.rs` | 120 | `hash_key`, `session_key`, `strip_verbatim`, `write_atomic` |
 | `fsops.rs` | 56 | `read_file` / `write_file` / `list_dir` para el editor |
-| `browser.rs` | 44 | Webview nativa hija (feature `unstable` de Tauri) para el tile de navegador |
+| `browser.rs` | 240 | Webview nativa hija (feature `unstable` de Tauri) para el tile de navegador, y el puente por el que un agente lo mira (`eval_with_callback` + captura nativa) |
 | `memory.rs` | 32 | Memoria del router, por **carpeta** (compartida entre sesiones), en `~/HyprDesk/.memory/<hash>.md` |
 | `main.rs` | 6 | Entry point |
 
@@ -86,17 +86,17 @@ Router lee el reporte → review_worker (diff) → merge_worker (merge --no-ff)
 
 **Archivos** — `read_file` · `write_file` · `list_dir` — **Browser** — `browser_open` · `browser_bounds` · `browser_close` — **Cuotas** — `codex_usage` · `claude_usage`
 
-### 13 rutas HTTP del control server
+### 16 rutas HTTP del control server
 
 Todas **POST**, todas exigen el header `x-hyprdesk-token`. Cualquier otro método → 404. Token inválido → 403 *antes* de mirar la URL.
 
-`/mcp_ready` · `/list_workers` · `/merge_worker` · `/review_worker` · `/review_file` · `/list_skills` · `/list_playbooks` · `/load_playbook` · `/spawn_worker` · `/list_profiles` · `/ask_user` · `/save_memory` · `/message`
+`/mcp_ready` · `/list_workers` · `/merge_worker` · `/review_worker` · `/review_file` · `/list_skills` · `/list_playbooks` · `/load_playbook` · `/spawn_worker` · `/list_profiles` · `/ask_user` · `/save_memory` · `/message` · `/open_url` · `/read_page` · `/screenshot`
 
 **Auth:** un `uuid v4` por proceso de la app (`OnceLock`), viaja a cada agente como env `HYPRDESK_TOKEN`, se publica en `~/HyprDesk/tunnel.json` para terminales abiertas a mano. Doble cerradura: el token **y** el header custom fuerza un preflight CORS que el server nunca contesta — un navegador no puede llegar. (Antes de esto, cualquier página abierta en el propio tile navegador podía disparar `POST /spawn_worker` y arrancar un agente con permisos bypasseados.)
 
-### 9 eventos Tauri → frontend
+### 10 eventos Tauri → frontend
 
-`pty-output` (base64) · `pty-exit` · `spawn-agent` · `agent-session` · `tile-activity` · `tunnel-error` · `merge-result` · `ask-user` · `menu`
+`pty-output` (base64) · `pty-exit` · `spawn-agent` · `agent-session` · `agent-browser` · `tile-activity` · `tunnel-error` · `merge-result` · `ask-user` · `menu`
 
 ### Structs que hay que conocer
 
@@ -177,7 +177,7 @@ Uno solo: `BrowserTile.test.ts` (vitest) — `normalize()` de URLs. Existe porqu
 
 ## 5. El cerebro — `desktop/agent/`
 
-`hyprdesk-mcp.mjs` (480 LOC, `@modelcontextprotocol/sdk` + zod, transporte stdio). **Ninguna tool hace trabajo real**: todas son un POST al control server.
+`hyprdesk-mcp.mjs` (561 LOC, `@modelcontextprotocol/sdk` + zod, transporte stdio). **Ninguna tool hace trabajo real**: todas son un POST al control server.
 
 El rol es **estático por proceso**, de `HYPRDESK_ROLE` (default `router`). Es un `if (ROLE === "router")` al registrar: **un worker nunca ve las tools de router**, ni siquiera para intentar llamarlas.
 
@@ -201,6 +201,10 @@ El rol es **estático por proceso**, de `HYPRDESK_ROLE` (default `router`). Es u
 ### 2 tools del WORKER
 
 `report_to_router(message)` · `ask_router(question)` (prefija `[pregunta] `; la respuesta llega asincrónica, no como return).
+
+### 3 tools de LOS DOS (navegador)
+
+`open_url(url)` · `read_page(selector?)` · `screenshot()` — sobre el tile de navegador del agente (id determinístico `agent-<id>`). **El agente no le habla a la página: el backend le habla a la WEBVIEW** con `eval_with_callback` y la respuesta vuelve por el canal de Tauri. Un `eval` que pudiera postear al control server sería exactamente el agujero que se cerró (§POSTMORTEMS). `read_page` recorta a 6 KB como `review_worker`; para el resto, un selector CSS más chico. `screenshot` deja un PNG en `~/HyprDesk/shots/` y devuelve la **ruta** (los agentes leen rutas de imágenes) — Tauri v2 no expone captura, así que abajo hay `CapturePreview` en Windows y `takeSnapshot` en macOS.
 
 ### Las tres capas de texto
 
@@ -317,7 +321,7 @@ cd .. && pnpm tauri dev     # y USALA
 1. **Verificar en Windows.** Todo lo de *Done* se verificó en macOS. La barra de título frameless (menú custom + controles de ventana) **solo se ejercita en Windows** y nadie la manejó desde el último round.
 2. **Nietos que escapan, en Unix.** El `Reaper` mata el process group, pero un nieto que llama `setsid()` sale del grupo y sobrevive. Chromium lanza detached → cuatro `chrome-headless-shell` de un Playwright de worker pidiendo frames WebGL a 60fps durante horas (80% de un Ryzen 9). Hay que caminar el árbol por PPID. **Windows ya está resuelto** (Job Object con `KILL_ON_JOB_CLOSE`).
 3. **El MCP se muere a mitad de sesión y no sabemos por qué.** Visto en claude y codex con el agente vivo. La instrumentación ya existe: `~/HyprDesk/logs/mcp-<agent>.log`. **La próxima vez que pase, leer ese log.**
-4. **Los agentes no ven el tile del navegador.** Ninguna de las 14 tools abre una URL, lee el DOM o saca screenshot — por eso los workers agarran Playwright por su cuenta (y de ahí los Chromes filtrados). Cerrar el loop es barato: las webviews de Tauri ya hacen `eval()`, así que `open_url` / `read_page` / `screenshot` en el control server alcanzan.
+4. **El `screenshot` nunca corrió en una Mac.** El loop ya está cerrado (`open_url` / `read_page` / `screenshot`), y las dos primeras son agnósticas: van por `eval_with_callback`. La captura no — Tauri v2 y wry **no exponen** captura de webview, así que baja a la API nativa. Windows (`CapturePreview`) se probó en una máquina real; macOS (`takeSnapshot` → `NSBitmapImageRep`) se escribió **a ciegas** y ni siquiera se puede cross-compilar desde Windows (`objc2-exception-helper` pide un compilador de C y el SDK).
 5. **Un segundo playbook, de una corrida real.** Candidatos: build de API/backend, una migración, una auditoría.
 6. Techo de argv en Windows (`CreateProcess` corta a ~32.767 chars; un worker está hoy en ~8 KB, pero rol gordo + varias skills + persona camina a 12-15 KB → falla **solo en Windows, solo con ciertos perfiles**). Un skill inexistente se ignora en silencio. Búsqueda y scrollback en la terminal. Linux. Firma de instaladores.
 
