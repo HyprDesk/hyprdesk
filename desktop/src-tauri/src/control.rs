@@ -801,6 +801,12 @@ mod tests {
         }
     }
 
+    // Los tres tests de puertos reparten desde el MISMO rango fijo (3100+) sobre la máquina real, y
+    // en paralelo se pisan: uno comprueba que 3100 está libre, otro se lo bindea en el medio, y el
+    // primero revienta con AddrInUse. Fallaba ~2 de cada 5 corridas bajo carga — o sea, en CI.
+    // Se serializan entre ellos; con el resto de la suite no compiten por nada.
+    static PUERTOS: Mutex<()> = Mutex::new(());
+
     fn worker(id: &str, dev_port: u16) -> WorkerInfo {
         WorkerInfo {
             id: id.into(), engine: "claude".into(), name: id.into(), router_id: "r1".into(),
@@ -812,6 +818,7 @@ mod tests {
     // y el segundo moría con EADDRINUSE. Cada worker tiene que salir con un puerto propio Y usable.
     #[test]
     fn cada_worker_recibe_un_puerto_propio_y_usable() {
+        let _serial = PUERTOS.lock().unwrap_or_else(|e| e.into_inner());
         let st = estado();
         let mut vistos = std::collections::HashSet::new();
 
@@ -830,6 +837,7 @@ mod tests {
     // pudiera repartir de nuevo, el segundo moriría con EADDRINUSE — el bug original.
     #[test]
     fn un_puerto_de_un_worker_vivo_no_se_reparte_de_nuevo() {
+        let _serial = PUERTOS.lock().unwrap_or_else(|e| e.into_inner());
         let st = estado();
         let ocupado = st.registrar_worker(worker("vivo", 0));
 
@@ -851,6 +859,7 @@ mod tests {
     // el mismo número — por eso reserva e inscripción viven bajo el mismo lock.
     #[test]
     fn spawns_concurrentes_no_se_llevan_el_mismo_puerto() {
+        let _serial = PUERTOS.lock().unwrap_or_else(|e| e.into_inner());
         let st = estado();
         let hilos: Vec<_> = (0..4)
             .map(|i| {

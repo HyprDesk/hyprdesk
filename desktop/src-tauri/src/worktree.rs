@@ -252,8 +252,13 @@ mod tests {
         let a = crate::workspace::link_workspace(&repo, None).unwrap();
         let b = crate::workspace::create_session(&a.id, None).unwrap();
 
-        let wt_a = create(&repo, &uuid::Uuid::new_v4().to_string()).expect("worktree del worker de A");
-        let wt_b = create(&repo, &uuid::Uuid::new_v4().to_string()).expect("worktree del worker de B");
+        // Los worktrees se crean contra `a.folder`, NO contra `repo`: link_workspace normaliza la
+        // ruta, y la raíz de worktrees es hash(folder). En macOS el temp dir es /var/… y su forma
+        // canónica /private/var/…, así que hashear la ruta cruda daba OTRA raíz y el cleanup no
+        // matcheaba nada — el test pasaba en Windows y Linux y fallaba solo en la Mac. La app usa
+        // siempre la carpeta normalizada del índice; el test tiene que hacer lo mismo.
+        let wt_a = create(&a.folder, &uuid::Uuid::new_v4().to_string()).expect("worktree del worker de A");
+        let wt_b = create(&a.folder, &uuid::Uuid::new_v4().to_string()).expect("worktree del worker de B");
 
         // Cada sesión reclama su worker en su state (tile con branch + cwd), como hace el frontend.
         let tile = |wt: &Worktree| format!(r#"{{"tiles":[{{"branch":{:?},"cwd":{:?}}}]}}"#, wt.branch, wt.path);
@@ -263,10 +268,10 @@ mod tests {
         crate::workspace::delete_workspace(&b.id).unwrap();
         assert!(std::path::Path::new(&wt_a.path).is_dir(), "el worktree de la OTRA sesión sigue intacto");
         assert!(!std::path::Path::new(&wt_b.path).exists(), "el de la sesión borrada se limpió");
-        assert!(worktrees_root(&repo).is_dir(), "quedaba otra sesión: la raíz sigue");
+        assert!(worktrees_root(&a.folder).is_dir(), "quedaba otra sesión: la raíz sigue");
 
         crate::workspace::delete_workspace(&a.id).unwrap();
-        assert!(!worktrees_root(&repo).exists(), "la ÚLTIMA sesión barre la raíz entera");
+        assert!(!worktrees_root(&a.folder).exists(), "la ÚLTIMA sesión barre la raíz entera");
         assert!(std::path::Path::new(&repo).is_dir(), "la carpeta del usuario (enlazada) NUNCA se toca");
         drop(h);
     }
