@@ -57,7 +57,10 @@ windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] 
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKSnapshotConfiguration", "block2"] }
+# `objc2-app-kit` no es opcional acá aunque lo parezca: takeSnapshot devuelve un NSImage, y sin esa
+# feature el tipo ni siquiera está en scope dentro de objc2-web-kit. Hoy compilaría igual porque wry
+# la activa y las features se unifican — o sea que dependeríamos de una decisión de OTRO crate.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 
 
 # El binario que shippeás. Sin esto van los defaults de cargo, que priorizan tiempo de compilación
