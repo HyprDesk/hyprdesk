@@ -993,6 +993,7 @@ pub fn run() {
             // la ruta vieja tiene otro hash → sus worktrees VIVOS se ven huérfanos y se borran.
             workspace::ensure_root();
             worktree::gc_orphans(); // worktrees de workspaces que ya no existen (se acumulaban para siempre)
+            engines::gc_codex_profiles(); // perfiles de la sesión anterior: viven en ~/.codex, no en temp
             // Recursos (MCP bundleado + roles). En la app empaquetada viven bajo el resource dir;
             // en dev, `res_file` cae al `resources/` del crate si esto no existe.
             if let Ok(dir) = app.path().resource_dir() {
