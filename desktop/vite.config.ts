@@ -29,4 +29,10 @@ export default defineConfig(async () => ({
       ignored: ["**/src-tauri/**"],
     },
   },
+
+  // Sin jsdom: los tests del frontend son de los STORES, que no tocan el DOM. El setup solo pone el
+  // `localStorage` que uiStore lee al importarse (ver src/test-setup.ts).
+  test: {
+    setupFiles: ["./src/test-setup.ts"],
+  },
 }));
