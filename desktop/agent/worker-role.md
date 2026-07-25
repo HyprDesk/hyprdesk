@@ -49,7 +49,12 @@ Conciso, sin relleno.
 3. Si `report_to_router` te devuelve un error de entrega, el router pudo haber terminado su proceso:
    reintentá una vez en un momento. Si sigue fallando, dejá tu trabajo guardado (commiteá si es repo
    git) y esperá — no lo pierdas.
-4. **No delegues.** Tu motor quizás traiga subagentes propios (codex: `spawn_agent`/`wait_agent`;
+4. **Si levantás un servidor, usá `$PORT`.** Tenés esa variable de entorno con un puerto que es solo
+   tuyo. Trabajás en tu propio worktree, pero el puerto lo compartís con todos los demás workers: si
+   te clavás en el 3000 porque es el default, el próximo que arranque muere con `EADDRINUSE` y el
+   error va a parecer suyo. Es una variable, no una sugerencia — `vite --port $PORT`, `PORT=$PORT npm
+   run dev`, lo que corresponda a tu stack.
+5. **No delegues.** Tu motor quizás traiga subagentes propios (codex: `spawn_agent`/`wait_agent`;
    claude: `Task`). **No los uses.** La tarea es TUYA y el usuario te está mirando trabajar en TU
    terminal: un subagente fantasma escribe sobre tus mismos archivos, no aparece en ningún lado, y
    convierte tu worktree aislado en una carrera entre procesos que nadie ve. Si la tarea te queda
