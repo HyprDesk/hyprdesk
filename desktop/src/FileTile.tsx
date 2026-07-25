@@ -5,21 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { hk } from "./platform";
-import {
-  EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
-  drawSelection, dropCursor,
-} from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { indentOnInput, bracketMatching } from "@codemirror/language";
-import { oneDark } from "@codemirror/theme-one-dark";
-import { javascript } from "@codemirror/lang-javascript";
-import { css as cssLang } from "@codemirror/lang-css";
-import { html } from "@codemirror/lang-html";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import type { Extension } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import { useUiStore } from "./store/uiStore";
 
 type Props = {
@@ -35,23 +21,6 @@ type Props = {
   onToggleMax: (id: string) => void;
 };
 
-// Lenguaje CodeMirror por extensión (solo los lang-* instalados; resto sin resaltado).
-function langFor(path: string): Extension {
-  const ext = (path.split(".").pop() || "").toLowerCase();
-  switch (ext) {
-    case "js": case "jsx": case "cjs": case "mjs": return javascript({ jsx: true });
-    case "ts": return javascript({ typescript: true });
-    case "tsx": return javascript({ typescript: true, jsx: true });
-    case "css": return cssLang();
-    case "html": case "htm": return html();
-    case "json": return json();
-    case "md": case "markdown": return markdown();
-    case "py": return python();
-    case "rs": return rust();
-    default: return [];
-  }
-}
-
 export function FileTile({ id, title, filePath, active, canClose, maximized, hidden, onFocus, onClose, onToggleMax }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -61,6 +30,10 @@ export function FileTile({ id, title, filePath, active, canClose, maximized, hid
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const setToast = useUiStore((s) => s.setToast);
+  // En un ref y no en las deps del efecto: cambiar de tile activo no tiene por qué remontar el
+  // editor (perdería el undo y el scroll), pero el foco async sí necesita el valor de AHORA.
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   // Guardar a disco (⌘S o botón). Lee el buffer actual desde el ref.
   const doSave = useCallback(async () => {
@@ -91,37 +64,40 @@ export function FileTile({ id, title, filePath, active, canClose, maximized, hid
   // Montar CodeMirror SOLO cuando el tile está visible; destruirlo (preservando el buffer) al ocultar.
   useEffect(() => {
     if (hidden || !loaded || error || !hostRef.current) return;
-    const view = new EditorView({
-      doc: docRef.current,
-      parent: hostRef.current,
-      extensions: [
-        lineNumbers(),
-        highlightActiveLineGutter(),
-        highlightActiveLine(),
-        history(),
-        drawSelection(),
-        dropCursor(),
-        indentOnInput(),
-        bracketMatching(),
-        keymap.of([
-          { key: "Mod-s", preventDefault: true, run: () => { void doSave(); return true; } },
-          ...defaultKeymap,
-          ...historyKeymap,
-          indentWithTab,
-        ]),
-        oneDark,
-        langFor(filePath),
-        EditorView.updateListener.of((u) => {
-          if (u.docChanged) {
-            docRef.current = u.state.doc.toString();
-            setDirty(docRef.current !== savedRef.current);
-          }
-        }),
-      ],
+    const host = hostRef.current;
+    let view: EditorView | null = null;
+    let cancelled = false;
+
+    import("./editor/codemirror").then(({ mount }) => {
+      // Entre el `import()` y su resolución el tile pudo ocultarse o cerrarse. Sin esta guarda
+      // montaríamos un editor sobre un host muerto y su cleanup ya habría pasado de largo: un
+      // EditorView vivo, invisible y sin nadie que lo destruya.
+      if (cancelled) return;
+      view = mount({
+        host,
+        doc: docRef.current,
+        path: filePath,
+        onSave: () => void doSave(),
+        onChange: (doc) => {
+          docRef.current = doc;
+          setDirty(doc !== savedRef.current);
+        },
+      });
+      viewRef.current = view;
+      // El foco llega ASÍNCRONO, así que puede aterrizar cuando el usuario ya está tipeando en
+      // otro tile (cerrar la paleta desoculta este editor sin volverlo el activo). Solo lo tomamos
+      // si el tile sigue siendo el activo: robar el teclado a mitad de una frase es peor que no
+      // enfocar.
+      if (activeRef.current) view.focus();
+    }).catch((e) => {
+      // Sin esto el chunk que no carga deja el tile en blanco con el botón de guardar activo: el
+      // editor nunca aparece, no hay error, y el usuario cree que el archivo está vacío.
+      if (!cancelled) setError(`No se pudo cargar el editor: ${String(e)}`);
     });
-    viewRef.current = view;
-    view.focus();
+
     return () => {
+      cancelled = true;
+      if (!view) return;
       docRef.current = view.state.doc.toString(); // preservar ediciones al desmontar/ocultar
       view.destroy();
       viewRef.current = null;
