@@ -61,6 +61,9 @@ pub struct WorkerInfo {
     pub branch: Option<String>, // rama del worktree, si el ws es git
     #[serde(default)]
     pub dead: bool, // el PTY murió: preservamos su worktree para review/merge/recuperación
+    // Puerto propio para el dev server de este worker (ver `registrar_worker`).
+    #[serde(rename = "devPort")]
+    pub dev_port: u16,
     // La identidad (persona/skills/task) NO se guarda acá: viaja en el evento spawn-agent, el
     // frontend la persiste en el tile, y vuelve en worker_launch al revivirlo. Una copia en el
     // roster sería un dato muerto que se desincroniza.
@@ -118,6 +121,10 @@ pub struct ControlState {
     pub tunnel_waiters: Arc<Mutex<HashMap<String, std::sync::mpsc::SyncSender<()>>>>,
 }
 
+fn puerto_libre(p: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+}
+
 // Un worker recién creado (worktree + comando armado + ya inscripto en el roster).
 pub struct SpawnedWorker {
     pub id: String,
@@ -155,6 +162,34 @@ impl ControlState {
         listo
     }
 
+    // Inscribe al worker en el roster y le reserva su puerto de dev server, TODO bajo el mismo
+    // lock. El worktree aísla ARCHIVOS y nada más: dos workers corriendo `npm run dev` se pelean
+    // por el 3000 y el segundo muere con EADDRINUSE — el modo de falla aparece justo cuando el
+    // paralelismo funciona.
+    //
+    // Elegir y después insertar son DOS pasos, y entre ellos otro spawn concurrente elige el mismo
+    // número: el router pide varios workers en la misma tanda de tool calls y cada request corre en
+    // su hilo. Por eso la reserva vive acá adentro y no en un método aparte.
+    //
+    // El rango es fijo y fuera del efímero (el kernel reparte 32768+ como puerto de ORIGEN, así que
+    // un puerto pedido con bind(:0) puede estar tomado para cuando el worker por fin levante su
+    // server, minutos después de que se lo dimos). `dev_port` se conserva mientras el worker esté
+    // en el roster: un worker muerto lo retiene a propósito, porque `unregister_worker` lo marca
+    // `dead` pero no lo saca — su worktree sigue siendo revisable y puede revivir.
+    pub(crate) fn registrar_worker(&self, mut info: WorkerInfo) -> u16 {
+        const BASE: u16 = 3100;
+        let mut map = self.workers.lock().unwrap();
+        let tomados: std::collections::HashSet<u16> = map.values().map(|w| w.dev_port).collect();
+        // `puerto_libre` descarta además lo que ya esté escuchando en la máquina del usuario: sus
+        // propios servers no tienen por qué cederle el número a un agente.
+        let port = (BASE..BASE + 512)
+            .find(|p| !tomados.contains(p) && puerto_libre(*p))
+            .unwrap_or(BASE);
+        info.dev_port = port;
+        map.insert(info.id.clone(), info);
+        port
+    }
+
     // Si hay UN solo router vivo, es ese. Con varios es ambiguo → None (el llamador decide).
     pub fn sole_router(&self) -> Option<String> {
         let map = self.routers.lock().unwrap();
@@ -171,15 +206,19 @@ impl ControlState {
             Some(wt) => (wt.path, Some(wt.branch)),
             None => (ws_root.to_string(), None),
         };
-        let spec = crate::engines::build_agent(
+        let mut spec = crate::engines::build_agent(
             engine, self.port, &id, "worker", &cwd, Some(router), None,
             ident.task.as_deref(), &ident.opts(),
         )?;
         let title = title_for(&ident.name, engine);
-        self.workers.lock().unwrap().insert(id.clone(), WorkerInfo {
+        // Solo los WORKERS reciben puerto propio. El router trabaja en la carpeta real del usuario:
+        // moverle el dev server del 3000 le cambiaría su flujo de siempre sin haberlo pedido.
+        let port = self.registrar_worker(WorkerInfo {
             id: id.clone(), engine: engine.to_string(), name: title.clone(), router_id: router.to_string(),
             cwd: cwd.clone(), ws_root: ws_root.to_string(), branch: branch.clone(), dead: false,
+            dev_port: 0,
         });
+        spec.env.push(("PORT".into(), port.to_string()));
         Ok(SpawnedWorker { id, engine: engine.to_string(), title, cwd, branch, spec, identity: ident })
     }
 
@@ -538,6 +577,10 @@ fn handle_request(mut req: tiny_http::Request, app: AppHandle, state: ControlSta
             // router pidió en el spawn. Ponytail y las default-on se agregan solas en engines.
             let mut skills = profile.as_ref().map(|p| p.skills.clone()).unwrap_or_default();
             skills.extend(parsed.skills.clone().unwrap_or_default());
+            // Las que no existen viajan de vuelta al router. `with_skills` las ignora en silencio
+            // (best-effort a propósito), así que sin esto un nombre mal escrito en un playbook
+            // lanzaba un worker sin NADA y el router seguía convencido de que iba equipado.
+            let desconocidas = crate::engines::unknown_skills(&skills);
             // El perfil manda cuando lo hay (es la plantilla que definió el usuario); si no, vale lo
             // que el router haya diseñado en el spawn.
             let ident = AgentIdentity {
@@ -569,7 +612,9 @@ fn handle_request(mut req: tiny_http::Request, app: AppHandle, state: ControlSta
                             identity: w.identity,
                         },
                     );
-                    let _ = req.respond(json_response(json!({ "workerId": w.id }).to_string()));
+                    let _ = req.respond(json_response(
+                        json!({ "workerId": w.id, "unknownSkills": desconocidas }).to_string(),
+                    ));
                 }
                 Err(e) => {
                     let _ = app.emit("tunnel-error", format!("El router no pudo crear un worker: {e}"));
@@ -696,6 +741,69 @@ mod tests {
             tunnels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tunnel_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn worker(id: &str, dev_port: u16) -> WorkerInfo {
+        WorkerInfo {
+            id: id.into(), engine: "claude".into(), name: id.into(), router_id: "r1".into(),
+            cwd: "/tmp".into(), ws_root: "/tmp".into(), branch: None, dead: false, dev_port,
+        }
+    }
+
+    // El worktree aísla archivos, no puertos: dos workers con `npm run dev` se peleaban por el 3000
+    // y el segundo moría con EADDRINUSE. Cada worker tiene que salir con un puerto propio Y usable.
+    #[test]
+    fn cada_worker_recibe_un_puerto_propio_y_usable() {
+        let st = estado();
+        let mut vistos = std::collections::HashSet::new();
+
+        for i in 0..5 {
+            let p = st.registrar_worker(worker(&format!("w{i}"), 0));
+            assert!(vistos.insert(p), "el puerto {p} se repartió dos veces");
+            assert!(p >= 3100, "fuera del rango efímero: uno pedido con bind(:0) puede estar tomado \
+                                para cuando el worker levante su server");
+            // Libre de verdad en el momento de entregarlo.
+            std::net::TcpListener::bind(("127.0.0.1", p)).expect("el puerto entregado tiene que ser bindeable");
+        }
+        assert_eq!(st.workers.lock().unwrap().len(), 5, "registrar también inscribe: es un solo paso");
+    }
+
+    // La exclusión tiene que venir del roster, no de la suerte: si el puerto de un worker vivo se
+    // pudiera repartir de nuevo, el segundo moriría con EADDRINUSE — el bug original.
+    #[test]
+    fn un_puerto_de_un_worker_vivo_no_se_reparte_de_nuevo() {
+        let st = estado();
+        let ocupado = st.registrar_worker(worker("vivo", 0));
+
+        // Un socket abierto en el puerto siguiente: el reparto tiene que saltearlo también, porque
+        // el usuario puede tener sus propios servers andando.
+        let suyo = std::net::TcpListener::bind(("127.0.0.1", ocupado + 1)).ok();
+
+        for i in 0..3 {
+            let p = st.registrar_worker(worker(&format!("w{i}"), 0));
+            assert_ne!(p, ocupado, "el puerto de un worker vivo no se reparte");
+            if suyo.is_some() {
+                assert_ne!(p, ocupado + 1, "un puerto que ya está escuchando tampoco se reparte");
+            }
+        }
+    }
+
+    // Dos spawns concurrentes son el caso real: el router pide varios workers en la misma tanda de
+    // tool calls y cada request corre en su hilo. Elegir y después insertar, en dos pasos, les da
+    // el mismo número — por eso reserva e inscripción viven bajo el mismo lock.
+    #[test]
+    fn spawns_concurrentes_no_se_llevan_el_mismo_puerto() {
+        let st = estado();
+        let hilos: Vec<_> = (0..4)
+            .map(|i| {
+                let st = st.clone();
+                std::thread::spawn(move || st.registrar_worker(worker(&format!("w{i}"), 0)))
+            })
+            .collect();
+        let puertos: Vec<u16> = hilos.into_iter().map(|h| h.join().unwrap()).collect();
+
+        let unicos: std::collections::HashSet<u16> = puertos.iter().copied().collect();
+        assert_eq!(unicos.len(), puertos.len(), "puertos repetidos entre spawns concurrentes: {puertos:?}");
     }
 
     // Con multi-sesión, dos sesiones de la MISMA carpeta tienen dos routers con el MISMO cwd.

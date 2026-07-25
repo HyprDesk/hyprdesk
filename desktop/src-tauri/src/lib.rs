@@ -700,16 +700,19 @@ fn worker_launch(
     // La TAREA también viaja: si el resume degrada a fresco, build_agent la usa como prompt
     // inicial (el worker arranca con su consigna visible, no un welcome screen mudo). En un
     // resume logrado build_agent la descarta — el argv queda idéntico al de siempre.
-    let spec = engines::build_agent(
+    let mut spec = engines::build_agent(
         &engine, state.port, &agent_id, "worker", &cwd, Some(&router_id), Some(session_id),
         ident.task.as_deref(), &ident.opts(),
     )?;
-    // registrar en el roster con su worktree/rama restaurados (así review/merge funcionan tras reabrir)
-    state.workers.lock().unwrap().insert(agent_id.clone(), control::WorkerInfo {
+    // Registrar en el roster con su worktree/rama restaurados (así review/merge funcionan tras
+    // reabrir). El puerto se reserva de nuevo: el de la sesión anterior no sobrevivió al cierre y
+    // a esta altura puede estar ocupado por cualquier cosa.
+    let port = state.registrar_worker(control::WorkerInfo {
         id: agent_id.clone(), engine: engine.clone(), name: control::title_for(&ident.name, &engine),
         router_id: router_id.clone(), cwd: cwd.clone(), ws_root, branch: branch.clone(),
-        dead: false,
+        dead: false, dev_port: 0,
     });
+    spec.env.push(("PORT".into(), port.to_string()));
     Ok(AgentLaunch::new(agent_id, engine, spec, cwd, branch))
 }
 
@@ -717,12 +720,21 @@ fn worker_launch(
 // con router_id = el router actual del workspace, así reporta a ese router.
 #[tauri::command]
 fn spawn_profile_worker(
+    app: AppHandle,
     state: State<'_, ControlState>,
     engine: String,
     cwd: String,
     router_id: String,
     identity: control::AgentIdentity,
 ) -> Result<AgentLaunch, String> {
+    // Un perfil guardado hace meses puede nombrar una skill que ya no existe (renombrada, borrada).
+    // with_skills la ignora en silencio, así que el worker arranca pelado y el perfil se ve igual
+    // de sano que siempre. Al router se le avisa en la respuesta del spawn; acá el que lanzó es el
+    // usuario, y su canal es el toast.
+    let faltan = engines::unknown_skills(&identity.skills);
+    if !faltan.is_empty() {
+        let _ = app.emit("tunnel-error", format!("El perfil pide skills que no existen: {}", faltan.join(", ")));
+    }
     let w = state.spawn_worker(&engine, &paths::strip_verbatim(&cwd), &router_id, identity)?;
     Ok(AgentLaunch::new(w.id, w.engine, w.spec, w.cwd, w.branch))
 }
