@@ -137,7 +137,14 @@ if (ROLE === "router") {
           : "\n\n⚠️ Lo creaste SIN skills de dominio. Un worker sin su skill entrega el resultado mediocre que " +
             "podrías haber evitado con una llamada: mirá list_skills y, si alguna calza con su tarea, mandásela " +
             "ahora con send_to_worker o relanzalo.";
-        return ok(`Worker "${label}" creado con id ${j.workerId}. Está trabajando; te va a avisar cuando termine.${nudge}`);
+        // Una skill que no existe se ignora al componer el rol (best-effort), así que el worker
+        // arrancó SIN ella. Decirlo acá es la única forma de que el router se entere: para él la
+        // llamada salió bien, y un nombre mal escrito se ve idéntico a uno correcto.
+        const faltantes = j.unknownSkills?.length
+          ? `\n\n⚠️ Estas skills NO existen y el worker arrancó sin ellas: ${j.unknownSkills.join(", ")}. ` +
+            "Mirá list_skills para los nombres reales y mandáselas con send_to_worker si hacen falta."
+          : "";
+        return ok(`Worker "${label}" creado con id ${j.workerId}. Está trabajando; te va a avisar cuando termine.${nudge}${faltantes}`);
       } catch (e) {
         return err(`Error creando worker: ${e.message}`);
       }

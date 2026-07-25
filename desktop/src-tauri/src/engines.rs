@@ -393,6 +393,26 @@ fn with_skills(role_txt: String, extra: &[String], role: &str) -> String {
     out
 }
 
+// Los nombres de `names` que NO resuelven a un archivo de skill. `with_skills` es best-effort a
+// propósito (una skill que falta no debe impedir que el worker arranque), pero el silencio hacía
+// que un playbook con un nombre mal escrito lanzara un worker SIN nada y nadie se enterara. Esto no
+// cambia el lanzamiento: solo devuelve la lista para que quien spawnea pueda avisar.
+pub fn unknown_skills(names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut vistos = std::collections::HashSet::new();
+    for name in names {
+        let stem = stem(name);
+        // Dedup por STEM, no por el nombre crudo: "Frontend" y "frontend.md" son la MISMA skill
+        // (así las resuelve with_skills), y reportarlas dos veces le pone al router dos problemas
+        // donde hay uno.
+        if stem.is_empty() || !vistos.insert(stem.clone()) || read_skill(&stem).is_some() {
+            continue;
+        }
+        out.push(name.clone());
+    }
+    out
+}
+
 // Metadato de una skill de dominio para la UI / el router.
 #[derive(Serialize, Clone)]
 pub struct SkillInfo {
@@ -776,5 +796,29 @@ mod tests {
         assert!(spec.resumed);
         assert!(spec.argv.contains(&"--resume".into()));
         assert!(!spec.argv.contains(&tarea), "una conversación resumida ya tiene su tarea: no se duplica");
+    }
+
+    // `with_skills` ignora en silencio una skill que no existe (best-effort, para no tumbar el
+    // lanzamiento). El precio era que un nombre mal escrito en un playbook lanzaba un worker sin
+    // NADA y el router seguía creyendo que iba equipado. Los nombres muertos tienen que volver.
+    #[test]
+    fn una_skill_que_no_existe_se_reporta_en_vez_de_desaparecer() {
+        // Un nombre inventado, un vacío y un duplicado del inventado: solo el inventado vuelve, y
+        // una sola vez. El vacío no es una skill faltante — es ruido, y reportarlo sería una
+        // falsa alarma que enseña al router a ignorar el aviso.
+        let basura = "no-existe-esta-skill".to_string();
+        let faltan = unknown_skills(&[basura.clone(), "   ".into(), basura.clone(), "No-Existe-Esta-Skill.md".into()]);
+        assert_eq!(faltan, vec![basura.clone()], "el dedup es por stem: casing y .md son la misma skill");
+
+        // Y las que SÍ existen nunca se reportan: si el aviso tuviera falsos positivos, un router
+        // que lo lee dos veces mal deja de creerle. `list_skills` es la fuente de nombres válidos
+        // que ve el router, así que es exactamente contra esa lista que hay que no equivocarse.
+        let reales: Vec<String> = list_skills().into_iter().map(|s| s.name).collect();
+        if !reales.is_empty() {
+            assert!(unknown_skills(&reales).is_empty(), "ninguna skill listada puede figurar como faltante");
+            // Reportar no cambia lo que se inyecta: la válida sigue entrando en el rol del worker.
+            let rol = with_skills("ROL".into(), &[reales[0].clone(), basura], "worker");
+            assert!(rol.contains(&format!("SKILL DE DOMINIO ({})", reales[0])), "la skill válida se sigue inyectando");
+        }
     }
 }
