@@ -2,7 +2,7 @@
 
 > Mapa técnico del repo, escrito para que un agente (o un humano nuevo) llegue a productivo sin releer todo.
 > **No reemplaza a `AGENTS.md`** (las reglas de cómo trabajar acá) ni a `docs/ARCHITECTURE.md` (el porqué del backend). Esto es el *dónde está cada cosa*.
-> Estado del mapa: commit `710791f` · 2026-07-24 · versión `0.1.0` (beta, sin firmar).
+> Estado del mapa: commit `b80e092` · 2026-07-24 · versión `0.1.0` (beta, sin firmar).
 
 ---
 
@@ -112,7 +112,7 @@ Todas **POST**, todas exigen el header `x-hyprdesk-token`. Cualquier otro métod
 | | claude | codex | opencode |
 |---|---|---|---|
 | session id | la generamos (`--session-id`) | la genera él → **la scrapeamos** de `~/.codex/sessions` | ídem, de su storage |
-| rol | `--mcp-config` + `--append-system-prompt` | `-c developer_instructions=…` | `instructions` en su config file |
+| rol | `--append-system-prompt-file` | perfil `-p` en `$CODEX_HOME` | `instructions` en su config file |
 | tarea inicial | argv posicional | argv posicional | **se teclea en la TUI** tras el boot |
 | modo auto | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | permisos `allow` |
 
@@ -159,7 +159,7 @@ main.tsx  (initTheme() ANTES del render; SIN StrictMode — el doble montaje spa
 
 `registry.ts` (Map global, todo por id, nunca handlers directos) → `appCommands.ts` (16 comandos en 4 categorías) → `keybindings.ts` (defaults + overrides en `localStorage["hd-keybinds"]`, `comboLabel` con glifos en mac) → `useKeyboard.ts` (captura, resuelve en cada tecla). `menuActions.ts` es el dispatch compartido por el menú nativo de macOS y el `TitleMenu` de Windows.
 
-Atajos: `⌘T` nueva terminal · `⌘W` cerrar tile · `⌘K` paleta · `⌘B` sidebar · `⌘←/→` foco · `⌘,` settings.
+Atajos: `⌘T` nueva terminal · `⌘W` cerrar tile · `⌘K` paleta · `⌘F` buscar en el tile · `⌘B` sidebar · `⌘←/→` foco · `⌘,` settings.
 
 ### Theming y settings
 
@@ -171,7 +171,7 @@ Atajos: `⌘T` nueva terminal · `⌘W` cerrar tile · `⌘K` paleta · `⌘B` s
 
 ### Tests del frontend
 
-Uno solo: `BrowserTile.test.ts` (vitest) — `normalize()` de URLs. Existe porque un dominio pelado cargaba página en blanco en macOS (ATS de WKWebView bloquea cleartext *antes* del 301).
+Dos: `BrowserTile.test.ts` — `normalize()` de URLs (un dominio pelado cargaba página en blanco en macOS: ATS de WKWebView bloquea cleartext *antes* del 301) · `store/sessionStore.test.ts` — el tile de navegador de un agente (id determinístico, tile reusado, y que re-navegar NO toque `gen`). **Sin jsdom**: los stores no tocan el DOM y `src/test-setup.ts` solo pone el `localStorage` que `uiStore` lee al importarse.
 
 ---
 
