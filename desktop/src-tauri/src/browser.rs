@@ -115,29 +115,29 @@ pub fn abrir(app: &AppHandle, agent: &str, router: &str, url: &str, timeout: Dur
     let limite = Instant::now() + timeout;
     let mut ultimo: Option<serde_json::Value> = None;
     loop {
-        match eval(app, agent, JS_ESTADO, Duration::from_secs(3)) {
-            Ok(v) => {
-                // Cargada Y es OTRA página: o coincide con la pedida (el caso normal, y también el
-                // de reabrir la misma URL), o al menos ya no es la de antes (un redirect llega a
-                // una URL que no pedimos y es igual de válido).
-                let cargada = v.get("state").and_then(|s| s.as_str()) == Some("complete");
-                let ahora = url_de(&v);
-                if cargada && (ahora != previa || ahora.as_deref().is_some_and(|u| es_la_pedida(u, url))) {
-                    return Ok(v);
-                }
-                ultimo = Some(v);
+        // Que el eval falle mientras esperamos es lo NORMAL: la webview todavía no existe. Y su
+        // error ("abrilo con open_url") sería absurdo como respuesta AL open_url, así que lo
+        // descartamos: el fallo lo reporta el bloque de abajo, que sabe qué pasó de verdad.
+        if let Ok(v) = eval(app, agent, JS_ESTADO, Duration::from_secs(3)) {
+            // Cargada Y es OTRA página: o coincide con la pedida (el caso normal, y también el de
+            // reabrir la misma URL), o al menos ya no es la de antes (un redirect aterriza en una
+            // URL que no pedimos y es igual de válido).
+            let cargada = v.get("state").and_then(|s| s.as_str()) == Some("complete");
+            let ahora = url_de(&v);
+            if cargada && (ahora != previa || ahora.as_deref().is_some_and(|u| es_la_pedida(u, url))) {
+                return Ok(v);
             }
-            Err(e) if Instant::now() >= limite => return Err(e),
-            Err(_) => {}
+            ultimo = Some(v);
         }
         if Instant::now() >= limite {
             // Se acabó el tiempo. Si el tile está en la página pedida pero todavía cargando,
             // contestamos con eso — se puede leer igual. Si quedó en OTRA, es un fallo y hay que
             // decirlo: devolver ok con una página que no es la que se pidió es mentir en silencio.
-            return match ultimo.as_ref().and_then(url_de) {
-                Some(u) if es_la_pedida(&u, url) => Ok(ultimo.unwrap_or_default()),
-                Some(u) => Err(format!("el tile no llegó a {url}: quedó en {u}")),
-                None => Err("el tile de navegador no llegó a abrirse".to_string()),
+            let quedo = ultimo.as_ref().and_then(url_de);
+            return match (ultimo, quedo) {
+                (Some(v), Some(u)) if es_la_pedida(&u, url) => Ok(v),
+                (Some(_), Some(u)) => Err(format!("el tile no llegó a {url}: quedó en {u}")),
+                _ => Err("el tile de navegador no llegó a abrirse (¿el workspace ya tiene sus 9 tiles?)".to_string()),
             };
         }
         std::thread::sleep(Duration::from_millis(150));
