@@ -221,15 +221,61 @@ fn claude_mcp_config(agent_id: &str, env: &[(String, String)]) -> Result<String,
     Ok(path.to_string_lossy().to_string())
 }
 
+// El ROL, en un archivo. Los tres motores lo pasan por acá y NINGUNO por la línea de comandos: en
+// Windows `CreateProcess` corta el argv en ~32.767 chars, y el rol compuesto (base + memoria +
+// persona + skills) ya camina a 12-15 KB. Es un techo que se rompe SOLO en Windows y SOLO con
+// ciertos perfiles — o sea, con un usuario adelante y sin forma de reproducirlo en CI.
+fn role_file(agent_id: &str, role_txt: &str) -> Result<String, String> {
+    let path = std::env::temp_dir().join(format!("hyprdesk-role-{agent_id}.md"));
+    std::fs::write(&path, role_txt).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+// Dónde busca codex los perfiles de `-p` (respeta CODEX_HOME, como el propio codex).
+fn codex_home() -> std::path::PathBuf {
+    std::env::var("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| crate::home_dir().join(".codex"))
+}
+
+// El rol de codex va en un PERFIL en disco: `-p <name>` superpone `$CODEX_HOME/<name>.config.toml`
+// sobre la config del usuario. Antes viajaba como `-c developer_instructions=<rol>`, que es el
+// mismo techo de argv de arriba con otra ropa.
+fn codex_profile(agent_id: &str, role_txt: &str) -> Result<String, String> {
+    let name = format!("hyprdesk-{agent_id}");
+    let dir = codex_home();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // serde_json y no `{:?}`: el escapado de JSON es un subconjunto del de un basic string de TOML,
+    // mientras que el Debug de Rust escupe `\u{1f600}` para lo no imprimible — una forma que TOML
+    // NO acepta (usa \uXXXX). Un rol con un carácter de control rompería el parseo del perfil.
+    let valor = serde_json::to_string(role_txt).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{name}.config.toml")), format!("developer_instructions = {valor}\n"))
+        .map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+// Los perfiles de codex viven en la carpeta del USUARIO (~/.codex), no en temp: nadie los borra por
+// nosotros. Al arrancar no hay ningún agente vivo, así que todos los nuestros son basura de la
+// sesión anterior.
+pub fn gc_codex_profiles() {
+    let Ok(entries) = std::fs::read_dir(codex_home()) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("hyprdesk-") && name.ends_with(".config.toml") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 // Config opencode (OPENCODE_CONFIG) por-agente: MCP hyprdesk + permisos abiertos (autonomía) +
 // el ROL como archivo de `instructions` (se suma al system prompt, no gasta un turno de usuario).
 fn opencode_config(agent_id: &str, role_txt: &str, env: &[(String, String)], ask: bool) -> Result<String, String> {
-    let role_path = std::env::temp_dir().join(format!("hyprdesk-role-{agent_id}.md"));
-    std::fs::write(&role_path, role_txt).map_err(|e| e.to_string())?;
+    let role_path = role_file(agent_id, role_txt)?;
     let perm = if ask { "ask" } else { "allow" }; // "ask" = pide aprobación antes de editar/correr
     let cfg = serde_json::json!({
         "$schema": "https://opencode.ai/config.json",
-        "instructions": [role_path.to_string_lossy()],
+        "instructions": [role_path],
         "permission": { "edit": perm, "bash": perm, "webfetch": perm },
         "mcp": { "hyprdesk": {
             "type": "local",
@@ -512,7 +558,7 @@ pub fn build_agent(
     let role_txt = with_skills(with_persona(role_with_memory(role, cwd)?, opts.persona), opts.skills, role);
     let mut spec = match engine {
         "claude" => build_claude(agent_id, &role_txt, &env, resume_id, task, opts, ask),
-        "codex" => build_codex(&role_txt, cwd, &env, resume_id, task, opts, ask),
+        "codex" => build_codex(agent_id, &role_txt, cwd, &env, resume_id, task, opts, ask),
         "opencode" => build_opencode(agent_id, &role_txt, &env, resume_id, task, opts, ask),
         other => Err(format!("motor desconocido: {other}")),
     }?;
@@ -550,11 +596,14 @@ fn build_claude(
     // borraba al agente todos los MCP del usuario (packet-tracer, supabase, Drive…). Un agente dentro
     // de HyprDesk tiene que poder lo mismo que uno fuera, más el túnel. Codex ya se comportaba así
     // (sus -c se fusionan); claude era el único que quedaba castrado.
+    // `--append-system-prompt-FILE`, no la variante inline: el rol no cabe en el argv de Windows
+    // (ver role_file). SUMA al prompt default igual que la inline — `--system-prompt-file` es otra
+    // cosa: ese lo REEMPLAZA, y dejaría al agente sin lo que claude pone de fábrica.
     argv.extend([
         "--mcp-config".into(),
         cfg,
-        "--append-system-prompt".into(),
-        role_txt.to_string(),
+        "--append-system-prompt-file".into(),
+        role_file(agent_id, role_txt)?,
     ]);
     if !ask {
         // modo auto (default): sin prompts de permiso. En modo "ask" NO lo ponemos → claude pregunta.
@@ -596,7 +645,10 @@ fn codex_trust_keys(cwd: &str) -> Vec<String> {
     keys
 }
 
+// Un motor necesita todo esto para armar su comando; agruparlo sería un struct con un solo llamador.
+#[allow(clippy::too_many_arguments)]
 fn build_codex(
+    agent_id: &str,
     role_txt: &str,
     cwd: &str,
     env: &[(String, String)],
@@ -635,12 +687,13 @@ fn build_codex(
         argv.push("-m".to_string());
         argv.push(m.to_string());
     }
+    // El rol va como INSTRUCCIONES (contexto/developer), no como turno de usuario — pero por un
+    // PERFIL en disco, no por `-c developer_instructions=…`: ahí no entra (ver role_file).
+    argv.push("-p".to_string());
+    argv.push(codex_profile(agent_id, role_txt)?);
     let mut cfgs = vec![
         "mcp_servers.hyprdesk.command=node".to_string(),
         format!("mcp_servers.hyprdesk.args=[{:?}]", mcp),
-        // el rol como INSTRUCCIONES (contexto/developer), no como turno de usuario. Valor raw:
-        // codex intenta parsear como TOML, falla (prosa multilínea) y lo usa como string literal.
-        format!("developer_instructions={role_txt}"),
     ];
     // Trust: marcamos como confiables el cwd Y la raíz del repo (ver codex_trust_keys) → así el prompt
     // de confianza tampoco aparece en workers que corren en un worktree (codex trustea por repo raíz).
@@ -763,6 +816,44 @@ mod tests {
         std::fs::create_dir_all(&dir2).unwrap();
         std::fs::write(dir2.join("solo.jsonl"), "{}").unwrap();
         assert_eq!(resolve_resume("claude", &afuera, "id-x".into()), None);
+    }
+
+    // El rol viaja por ARCHIVO en los tres motores. Cuando iba por la línea de comandos, el rol
+    // compuesto (base + memoria + persona + skills) caminaba a 12-15 KB contra el techo de ~32.767
+    // chars de CreateProcess: reventaba SOLO en Windows y SOLO con ciertos perfiles — o sea, con un
+    // usuario adelante. Lo que este test fija no es un número, es que el argv NO CREZCA con el rol.
+    #[test]
+    fn un_rol_gigante_no_se_va_por_la_linea_de_comandos() {
+        let _h = crate::workspace::tests::TempHome::new();
+        res_dir_de_test();
+        let cwd = crate::home_dir().join("proyecto").to_string_lossy().to_string();
+        let persona = "Sos un agente con una persona interminable. ".repeat(1200); // ~50 KB
+        let opts = AgentOpts { persona: Some(&persona), ..Default::default() };
+
+        for engine in ["claude", "codex", "opencode"] {
+            let spec = build_agent(engine, 0, "w1", "worker", &cwd, Some("r1"), None, None, &opts).unwrap();
+            let largo: usize = spec.argv.iter().map(|a| a.len() + 1).sum();
+            assert!(
+                largo < 4096,
+                "{engine}: el argv quedó en {largo} chars con un rol de {} — está viajando por ahí",
+                persona.len()
+            );
+            assert!(
+                !spec.argv.iter().any(|a| a.contains("interminable")),
+                "{engine}: el texto del rol aparece en el argv"
+            );
+        }
+
+        // Y el rol tiene que LLEGAR. Claude **no falla con un flag que no conoce** —lo ignora—, así
+        // que un nombre mal escrito acá no da error: arranca un agente sin rol, genérico y mudo
+        // sobre por qué. Por eso se fija el nombre exacto y que el archivo que apunta tenga el rol.
+        let spec = build_agent("claude", 0, "w1", "worker", &cwd, Some("r1"), None, None, &opts).unwrap();
+        let i = spec.argv.iter().position(|a| a == "--append-system-prompt-file").expect(
+            "claude tiene que recibir el rol por --append-system-prompt-file \
+             (--system-prompt-file NO: ese REEMPLAZA el prompt de fábrica en vez de sumarse)",
+        );
+        let escrito = std::fs::read_to_string(&spec.argv[i + 1]).expect("el archivo del rol existe");
+        assert!(escrito.contains("interminable"), "el archivo que recibe claude no tiene el rol adentro");
     }
 
     // La degradación NO es silenciosa: resumed=false viaja al frontend y la tarea original entra
