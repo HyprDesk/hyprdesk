@@ -768,7 +768,11 @@ fn handle_request(mut req: tiny_http::Request, app: AppHandle, state: ControlSta
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            let destino = crate::home_dir().join("HyprDesk").join("shots").join(format!("{agent}-{ms}.png"));
+            // El id va en el NOMBRE del archivo, y no siempre es un uuid nuestro: una terminal
+            // abierta a mano define su HYPRDESK_AGENT_ID a lo que quiera (ese es el fallback por
+            // tunnel.json). Un id con `..` escribiría fuera de HyprDesk sin que nadie lo note.
+            let limpio: String = agent.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+            let destino = crate::home_dir().join("HyprDesk").join("shots").join(format!("{limpio}-{ms}.png"));
             let result = match crate::browser::capturar(&app, &agent, destino.clone(), std::time::Duration::from_secs(20)) {
                 Ok(()) => json!({ "ok": true, "path": destino.to_string_lossy() }),
                 Err(e) => json!({ "ok": false, "error": e }),
