@@ -26,6 +26,9 @@ type UiState = {
   dragging: boolean;
   wtNoticeDismissed: boolean;
   welcomeOpen: boolean; // onboarding / first-run
+  // Tile con la barra de búsqueda abierta (⌘F). Vive acá y no en el tile porque el atajo es
+  // global: quien lo dispara no es el tile, es el teclado sobre el que TENGA el foco.
+  findTileId: string | null;
 
   setSidebarOpen: (v: boolean | ((o: boolean) => boolean)) => void;
   openPanel: (p: Panel) => void; // cambia de panel y abre el sidebar
@@ -43,6 +46,7 @@ type UiState = {
   setDragging: (v: boolean) => void;
   dismissWtNotice: () => void;
   setWelcomeOpen: (v: boolean) => void;
+  setFindTile: (id: string | null) => void;
   finishOnboarding: () => void; // marca visto + cierra
 };
 
@@ -61,6 +65,7 @@ export const useUiStore = create<UiState>((set) => ({
   dragging: false,
   wtNoticeDismissed: localStorage.getItem("hd-wt-notice") === "1",
   welcomeOpen: localStorage.getItem("hd-onboarded") !== "1",
+  findTileId: null,
 
   setSidebarOpen: (v) => set((s) => {
     const sidebarOpen = typeof v === "function" ? v(s.sidebarOpen) : v;
@@ -82,5 +87,6 @@ export const useUiStore = create<UiState>((set) => ({
   setDragging: (v) => set({ dragging: v }),
   dismissWtNotice: () => { localStorage.setItem("hd-wt-notice", "1"); set({ wtNoticeDismissed: true }); },
   setWelcomeOpen: (v) => set({ welcomeOpen: v }),
+  setFindTile: (findTileId) => set({ findTileId }),
   finishOnboarding: () => { localStorage.setItem("hd-onboarded", "1"); set({ welcomeOpen: false }); },
 }));

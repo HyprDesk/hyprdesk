@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { SearchAddon } from "@xterm/addon-search";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
@@ -10,6 +11,7 @@ import { monoFont, xtermTheme } from "./theme/tokens";
 import { useThemeStore } from "./theme/theme";
 import { encodeKey, installKittyKeyboard } from "./terminal/keys";
 import { isMac } from "./platform";
+import { useUiStore } from "./store/uiStore";
 
 // base64 (bytes crudos del PTY) -> Uint8Array para xterm.write sin corromper UTF-8.
 function b64ToBytes(b64: string): Uint8Array {
@@ -63,6 +65,9 @@ export function TerminalTile({
   const busyRef = useRef(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const urlBufRef = useRef("");
+  const searchRef = useRef<SearchAddon | null>(null);
+  const [query, setQuery] = useState("");
+  const [sinResultado, setSinResultado] = useState(false);
   const seenUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -92,6 +97,9 @@ export function TerminalTile({
     termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const search = new SearchAddon();
+    term.loadAddon(search);
+    searchRef.current = search;
     // URLs de la salida → clickeables, abren en el navegador embebido.
     term.loadAddon(new WebLinksAddon((_e, uri) => onOpenLinkRef.current?.(uri)));
     term.open(host);
@@ -280,6 +288,17 @@ export function TerminalTile({
 
   useEffect(() => { if (active) termRef.current?.focus(); }, [active]);
 
+  // Buscar en el scrollback (⌘F sobre el tile enfocado). El atajo lo captura useKeyboard en window
+  // y frena el evento ahí, así que el Ctrl+F nunca llega al PTY (en un TUI, Ctrl+F es otra cosa).
+  const buscando = useUiStore((s) => s.findTileId) === id;
+  const cerrarBusqueda = () => { useUiStore.getState().setFindTile(null); termRef.current?.focus(); };
+  const buscar = (hacia: 1 | -1, texto = query) => {
+    if (!texto) { setSinResultado(false); return; }
+    const s = searchRef.current;
+    const hallado = hacia === 1 ? s?.findNext(texto) : s?.findPrevious(texto);
+    setSinResultado(!hallado);
+  };
+
   const cls = [
     "tile",
     active ? "tile--active" : "",
@@ -346,6 +365,32 @@ export function TerminalTile({
           </button>
         </span>
       </div>
+      {buscando && (
+        // onMouseDown parado: el tile entero enfoca al hacer mousedown, y eso le robaría el foco
+        // al input apenas lo tocás.
+        <div className="tilefind" onMouseDown={(e) => e.stopPropagation()}>
+          <input
+            className={`tilefind__q ${sinResultado ? "tilefind__q--vacio" : ""}`}
+            autoFocus
+            value={query}
+            placeholder="Buscar en el scrollback…"
+            onChange={(e) => { setQuery(e.target.value); setSinResultado(false); }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") { e.preventDefault(); cerrarBusqueda(); }
+              if (e.key === "Enter") { e.preventDefault(); buscar(e.shiftKey ? -1 : 1); }
+            }}
+          />
+          <button className="tilefind__btn" title="Anterior (⇧Enter)" onClick={() => buscar(-1)}>
+            <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M3.5 8.5L7 5l3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+          <button className="tilefind__btn" title="Siguiente (Enter)" onClick={() => buscar(1)}>
+            <svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M3.5 5.5L7 9l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+          <button className="tilefind__btn" title="Cerrar (Esc)" onClick={cerrarBusqueda}>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+          </button>
+        </div>
+      )}
       <div className="tile__body" ref={bodyRef} />
     </div>
   );
