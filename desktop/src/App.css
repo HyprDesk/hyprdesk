@@ -1217,3 +1217,22 @@ button.sb-chip:hover { background: var(--hover); color: var(--text); }
 .agdet__skill { font: 11px var(--font-mono); color: var(--router); padding: 3px 8px; border-radius: var(--r-md); background: var(--router-soft); border: 1px solid var(--hairline); }
 .agdet__foot { justify-content: space-between; align-items: center; gap: 12px; }
 .agdet__hint { font-size: 11.5px; color: var(--faint); }
+
+/* Barra de búsqueda del tile (⌘F). Va DENTRO del tile y no flotando: el scrollback que buscás es
+   el de ESA terminal, y con nueve tiles a la vista una barra global no diría de cuál. */
+.tilefind {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px; padding: 6px 8px;
+  border-bottom: 1px solid var(--hairline); background: rgba(255, 255, 255, 0.014);
+}
+.tilefind__q {
+  flex: 1; min-width: 0; height: 26px; padding: 0 10px; border-radius: var(--r-md);
+  border: 1px solid var(--hairline); background: var(--bg); color: var(--text);
+  font: 11.5px var(--font-mono); outline: none;
+}
+.tilefind__q:focus { border-color: rgba(192, 132, 252, 0.4); }
+.tilefind__q--vacio { border-color: rgba(248, 113, 113, 0.5); }
+.tilefind__btn {
+  width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; border-radius: var(--r-lg);
+  border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; transition: all 0.15s;
+}
+.tilefind__btn:hover { color: var(--text); background: var(--hover-2); }

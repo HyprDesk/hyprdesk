@@ -13,6 +13,9 @@ registerCommands([
   { id: "close-tile", title: "Cerrar tile activo", category: "Agentes", keybinding: "⌘W", run: () => { const a = ss().current()?.activeId; if (a) ss().closeTerminal(a); } },
   { id: "max-tile", title: "Maximizar / restaurar activo", category: "Agentes", run: () => { const a = ss().current()?.activeId; if (a) ss().toggleMax(a); } },
   { id: "new-browser", title: "Nuevo navegador / preview", category: "Agentes", run: () => ss().openBrowser() },
+  // Busca en el tile ENFOCADO. Una corrida larga de un agente es un pajar y la línea que importa es
+  // siempre la que se fue para arriba; el scrollback ya era configurable, buscar en él no.
+  { id: "find-in-tile", title: "Buscar en la terminal", category: "Agentes", keybinding: "⌘F", run: () => { const a = ss().current()?.activeId; if (a) us().setFindTile(a); } },
 
   // — Navegación —
   { id: "focus-router", title: "Ir al router", category: "Navegación", run: () => { const r = ss().current()?.routerId; if (r) ss().setActive(r); } },

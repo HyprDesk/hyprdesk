@@ -9,6 +9,7 @@ export const DEFAULT_BINDINGS: Record<string, Combo> = {
   "close-tile": "mod+w",
   "toggle-palette": "mod+k",
   "toggle-sidebar": "mod+b",
+  "find-in-tile": "mod+f",
   "focus-next": "mod+arrowright",
   "focus-prev": "mod+arrowleft",
 };
