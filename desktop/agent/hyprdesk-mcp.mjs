@@ -110,10 +110,9 @@ if (ROLE === "router") {
           .string()
           .optional()
           .describe(
-            "ÚLTIMO RECURSO — solo si NINGÚN perfil del usuario (list_profiles) calza con el dominio. Diseñá al agente: " +
-              "sus instrucciones permanentes, en 2da persona ('Sos un… trabajás así…'). Es QUIÉN ES, no qué hace hoy " +
-              "(eso es la task). El usuario la VE en la app y la puede guardar como perfil suyo, así que escribila como " +
-              "si fuera a quedarse. Ignorado si usás profile (manda la persona del perfil)."
+            "ÚLTIMO RECURSO — solo si NINGÚN perfil del usuario (list_profiles) calza. Sus instrucciones permanentes, " +
+              "en 2da persona ('Sos un… trabajás así…'): QUIÉN ES, no qué hace hoy (eso es la task). El usuario la ve y " +
+              "la puede guardar como perfil. Ignorado si usás profile."
           ),
         model: z
           .string()
@@ -404,11 +403,9 @@ if (ROLE === "router") {
     {
       title: "Guardar tu memoria del workspace (persiste entre sesiones)",
       description:
-        "Guardá/actualizá tu MEMORIA de este workspace. Se te re-inyecta al reabrirlo, así retomás con " +
-        "contexto. Sobrescribe el doc COMPLETO (mandá el texto entero actualizado, no un fragmento). " +
-        "Anotá lo DURADERO: arquitectura y decisiones técnicas, convenciones, dónde está cada cosa, el " +
-        "plan por fases, qué está hecho/pendiente, y preferencias del usuario. Conciso, en Markdown. " +
-        "Actualizala cuando tomes una decisión importante o cierres una fase.",
+        "Guardá/actualizá tu MEMORIA de este workspace; se te re-inyecta al reabrirlo. SOBRESCRIBE el doc " +
+        "COMPLETO: mandá el texto entero actualizado, no un fragmento. Se recorta a 8 KB al inyectarla, así " +
+        "que mantenela concisa — anotá lo duradero, no lo que ya está en el código o en git.",
       inputSchema: {
         content: z.string().describe("El doc de memoria COMPLETO y actualizado (Markdown conciso)."),
       },
@@ -441,7 +438,7 @@ if (ROLE === "router") {
       try {
         const r = await post("/message", { to: ROUTER_ID, from: AGENT_ID, text: message });
         if (r && r.ok === false)
-          return err(`No se pudo entregar el reporte al router: ${r.error || "no disponible"}. El router pudo haber terminado su proceso; reintentá en un momento.`);
+          return err(`No se pudo entregar el reporte al router: ${r.error || "no disponible"}. El router pudo haber terminado su proceso: reintentá una vez en un momento y, si sigue fallando, dejá tu trabajo guardado (commiteá si es repo git) y esperá — no lo pierdas.`);
         return ok("Reporte enviado al router.");
       } catch (e) {
         return err(`Error reportando al router: ${e.message}`);
@@ -453,7 +450,9 @@ if (ROLE === "router") {
     "ask_router",
     {
       title: "Consultarle algo al router",
-      description: "Le hace una pregunta al router (la respuesta te va a llegar como un mensaje).",
+      description:
+        "Le hace una pregunta al ROUTER. NO bloquea: hacé la pregunta y TERMINÁ TU TURNO ahí. La " +
+        "respuesta te va a llegar después, como un mensaje nuevo. No sigas trabajando sobre la duda.",
       inputSchema: {
         question: z.string().describe("La pregunta para el router."),
       },
@@ -463,7 +462,7 @@ if (ROLE === "router") {
         const r = await post("/message", { to: ROUTER_ID, from: AGENT_ID, text: `[pregunta] ${question}` });
         if (r && r.ok === false)
           return err(`No se pudo entregar la consulta al router: ${r.error || "no disponible"}.`);
-        return ok("Consulta enviada al router.");
+        return ok("Consulta enviada al router. Terminá tu turno acá: la respuesta llega como un mensaje nuevo.");
       } catch (e) {
         return err(`Error consultando al router: ${e.message}`);
       }

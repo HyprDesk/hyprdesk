@@ -83,8 +83,13 @@ Each engine gets a `LaunchSpec` (argv, env, session id, whether we must capture 
 | session id | we generate it (`--session-id`) | it generates one → **we scrape it** from `~/.codex/sessions` | same, from its storage dir |
 | role injection | MCP config + system prompt | system prompt | `instructions` file in its config |
 | task | positional arg | positional arg | **typed into the TUI** after boot (`inject_task`) |
+| native subagents | off (`--disallowedTools Task`) | off (`-c features.multi_agent=false`) | prose only — no flag for it |
 
 `session_exists()` is what decides whether we can `--resume`. For claude it derives the transcript directory from the cwd by replacing separators with `-`. **This is why path normalization is load-bearing** — see below.
+
+**Native subagents are disabled by argv, not by asking.** Every engine ships its own subagent tool (claude's `Task`, codex's `spawn_agent`/`wait_agent`) and they look like ours. They aren't: a native subagent has no terminal the user can watch, no worktree, no `review_worker`, no `merge_worker` — the app sits **empty** while the router reports that it coordinated a team. This used to be 22 lines of prose in the router role begging it not to. A tool the model cannot see beats any amount of preventive prose, and it costs two argv tokens instead of ~600 tokens of context on every turn.
+
+**The composed role travels in the command line, and that line has a ceiling.** claude takes it via `--append-system-prompt <text>` and codex via `-c developer_instructions=<text>`; both are argv. Windows caps `CreateProcess` at 32,767 chars, and going over doesn't produce a readable error — it produces an agent that won't start. So role + Ponytail + workspace memory + persona + skills is a **budget**, not a free-for-all. The memory cap (`role_with_memory`) is the elastic part: it is measured **and cut in bytes**. It used to compare bytes but cut at the *n-th char*, so an accented Spanish memo "capped at 12 KB" went in at 16–20 KB. (opencode is the exception — its role goes through a config file, so it has no such ceiling.)
 
 ## Workspaces and persistence (`workspace.rs`)
 

@@ -513,11 +513,21 @@ fn role_with_memory(role: &str, cwd: &str) -> Result<String, String> {
     }
     match crate::memory::read(cwd) {
         Some(mut mem) => {
-            // Cap de costo: la memoria se inyecta en CADA sesión del router. Si creció demasiado,
-            // la recortamos al inyectar (el archivo queda intacto) para no inflar el contexto base.
-            const MAX: usize = 12_000;
+            // Cap de costo: la memoria se inyecta en CADA turno del router (va en el system prompt).
+            // La recortamos al inyectar; el archivo en disco queda intacto.
+            //
+            // El cap es en BYTES, y el corte también. Antes comparaba bytes (`len`) pero cortaba en el
+            // carácter nº MAX (`char_indices().nth`): en español cada acento son 2 bytes, así que una
+            // memoria "de 12 KB" entraba pesando 16-20 KB reales. Eso importa porque el rol compuesto
+            // viaja en la LÍNEA DE COMANDOS (claude `--append-system-prompt`, codex `-c
+            // developer_instructions=`) y Windows corta el CreateProcess en 32.767 chars: pasarse no
+            // da un error legible, da un agente que no arranca.
+            const MAX: usize = 8_000;
             if mem.len() > MAX {
-                let cut = mem.char_indices().nth(MAX).map(|(i, _)| i).unwrap_or(mem.len());
+                let mut cut = MAX;
+                while !mem.is_char_boundary(cut) {
+                    cut -= 1; // nunca partas un carácter multibyte: `truncate` panica
+                }
                 mem.truncate(cut);
                 mem.push_str("\n\n… (memoria recortada — mantenela concisa con save_memory)");
             }
@@ -604,6 +614,20 @@ fn build_claude(
         cfg,
         "--append-system-prompt-file".into(),
         role_file(agent_id, role_txt)?,
+        // Los subagentes NATIVOS de claude quedan fuera de la mesa. Antes esto eran 22 líneas de
+        // prosa en el rol pidiéndole que no los usara; una tool que el modelo no ve le gana a
+        // cualquier cantidad de prosa preventiva. Y lo que rompía era grave: un subagente nativo no
+        // tiene terminal que el usuario mire, ni worktree, ni review, ni merge — la app se quedaba
+        // vacía mientras el router decía que había coordinado un equipo.
+        //
+        // Van los DOS nombres a propósito: la tool se llamaba `Task` y hoy se llama `Agent` (en
+        // 2.1.220 `Task` todavía la mata, pero solo porque sobrevive como alias — no queremos que el
+        // día que lo saquen esto se convierta en un no-op silencioso). Un nombre que el CLI no
+        // conoce se ignora, así que nombrar los dos es gratis.
+        // (Variádico: tiene que quedar seguido de otro `--flag` o del final del argv.)
+        "--disallowedTools".into(),
+        "Task".into(),
+        "Agent".into(),
     ]);
     if !ask {
         // modo auto (default): sin prompts de permiso. En modo "ask" NO lo ponemos → claude pregunta.
@@ -694,6 +718,10 @@ fn build_codex(
     let mut cfgs = vec![
         "mcp_servers.hyprdesk.command=node".to_string(),
         format!("mcp_servers.hyprdesk.args=[{:?}]", mcp),
+        // Mismo motivo que el --disallowedTools de claude: le sacamos de la mesa sus subagentes
+        // nativos (spawn_agent/wait_agent/…), que no tienen terminal visible, ni worktree, ni
+        // review, ni merge. `features.multi_agent` viene en true por defecto.
+        "features.multi_agent=false".to_string(),
     ];
     // Trust: marcamos como confiables el cwd Y la raíz del repo (ver codex_trust_keys) → así el prompt
     // de confianza tampoco aparece en workers que corren en un worktree (codex trustea por repo raíz).

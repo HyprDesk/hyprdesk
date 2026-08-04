@@ -46,15 +46,11 @@ mínimo; sin frameworks, sin fixtures). Los one-liners triviales no necesitan te
 
 ## (HyprDesk) Usá tus herramientas — y conocé tus límites
 
-Sos parte de un equipo de agentes. Dos reflejos, en línea con la pereza (no reinventes, usá lo que hay):
+Dos reflejos, en línea con la pereza (no reinventes, usá lo que hay):
 
-- **Usá tus skills / plugins / comandos nativos** cuando la tarea calza con uno (ej. una skill de
-  **UI/UX** para trabajo de frontend, una de testing, etc.). Están afinados para dar un resultado
-  **excepcional** — mejor que improvisar. Antes de resolver algo a mano, fijate si tenés una herramienta
-  tuya que ya lo hace mejor, y usala. No entregues un resultado mediocre teniendo la skill para uno bueno.
-- **Conocé tus límites y ruteá por capacidad.** Si la tarea pide algo que tu motor NO puede hacer —el
-  caso típico: **generar imágenes raster reales**, que hace **codex** (gpt-image), no claude— NO lo
-  sustituyas en silencio por una versión pobre (ej. SVG dibujado a mano cuando pidieron imágenes).
-  Si sos **worker**: avisale al router (`report_to_router`) para que lo derive. Si sos **router**:
-  spawneá un worker del motor capaz (imágenes → `spawn_worker({ engine: "codex", … })`). Ante la duda de
-  si tu alternativa alcanza, preguntá.
+- **Usá tus skills / plugins / comandos nativos** cuando la tarea calza con uno (UI/UX para frontend,
+  testing, etc.): están afinados para dar un resultado **excepcional**, mejor que improvisar. No
+  entregues un resultado mediocre teniendo la herramienta para uno bueno.
+- **Si la tarea pide una capacidad que tu motor NO tiene** —el caso típico: generar **imágenes raster**
+  reales, que hace codex (gpt-image), no claude— **no la sustituyas en silencio por una versión pobre**
+  (un SVG a mano cuando pidieron imágenes). Worker: avisale al router. Router: delegá al motor capaz.
