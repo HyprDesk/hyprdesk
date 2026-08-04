@@ -10,13 +10,16 @@ const ENGINES: { id: string; label: string }[] = [
 
 const COLORS = ["#34d399", "#60a5fa", "#c084fc", "#fbbf24", "#f87171", "#22d3ee", "#f472b6", "#a3e635"];
 
+// El catálogo vive en settings.rs (list_models) y es la ÚNICA fuente. Si el invoke falló no
+// inventamos nombres: una lista hardcodeada acá driftea en silencio con la de Rust y el meta-agente
+// termina proponiendo modelos que el backend después rechaza. Sin lista → que devuelva null.
+const models = (l?: string[]) => (l?.length ? l.join(", ") : "no pudimos listarlos → devolvé model: null");
+
 function catalogText(c: Catalog | null): string {
-  const oc = c?.opencode?.length ? c.opencode.join(", ") : "(no disponible — no elijas opencode)";
-  const cx = c?.codex?.length ? c.codex.join(", ") : "gpt-5.6-terra, gpt-5.6-sol";
-  const cl = c?.claude?.length ? c.claude.join(", ") : "opus, sonnet, haiku";
+  const oc = c?.opencode?.length ? c.opencode.join(", ") : "no hay ninguno autenticado — NO elijas opencode";
   return `Motores y modelos VÁLIDOS (usá EXACTAMENTE uno de estos strings como "model", no inventes):
-- claude (Claude Code): ${cl}. Sin "effort" (null). Fuerte en razonamiento/arquitectura.
-- codex (OpenAI Codex): ${cx}. "effort" = "low"|"medium"|"high". Bueno implementando código preciso.
+- claude (Claude Code): ${models(c?.claude)}. Sin "effort" (null). Fuerte en razonamiento/arquitectura.
+- codex (OpenAI Codex): ${models(c?.codex)}. "effort" = "low"|"medium"|"high". Bueno implementando código preciso.
 - opencode (open source, permite modelos de terceros): ${oc}. El "model" DEBE ser exactamente uno de
   esa lista (formato "provider/model"). opencode NO usa "effort" → effort=null.`;
 }
@@ -102,11 +105,16 @@ export function CreateAgentModal({
       const o = parseProfile(raw);
       // solo aceptamos skills que existan de verdad (la IA a veces inventa)
       const picked = Array.isArray(o.skills) ? o.skills.filter((s: unknown) => typeof s === "string" && skillNames.includes(s)) : [];
+      const engine = ["claude", "codex", "opencode"].includes(o.engine) ? o.engine : "claude";
+      // Mismo reflejo que con las skills: un modelo inventado no falla acá, falla al spawnear el
+      // agente y con un error del CLI que no dice nada. Si no está en el catálogo, lo tiramos y
+      // queda el default del motor.
+      const model = cat?.[engine as keyof Catalog]?.includes(o.model) ? o.model : undefined;
       setP({
         id: crypto.randomUUID(),
         name: o.name || "Agente",
-        engine: ["claude", "codex", "opencode"].includes(o.engine) ? o.engine : "claude",
-        model: o.model || undefined,
+        engine,
+        model,
         effort: o.effort || undefined,
         persona: o.persona || "",
         color: /^#[0-9a-f]{6}$/i.test(o.color || "") ? o.color : COLORS[0],
