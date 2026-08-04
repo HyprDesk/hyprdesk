@@ -1,0 +1,21 @@
+<!-- HyprDesk app icon (light) — MASTER VECTORIAL. Regenerá los raster desde acá.
+     El squircle ocupa 824/1024 (80.5%) con r=22.5%: es la grilla de macOS. Medimos Notes, Mail,
+     Music, Reminders y Safari y los cinco dan 79.7% exacto — fuera de esa grilla el icono se ve
+     de otro tamaño que sus vecinos en el Dock. La sombra va horneada, como la de Apple.
+     Para Windows se renderiza aparte al 90% del canvas y SIN sombra: Windows no aplica máscara
+     ni compone sombra propia, así que la reserva de macOS ahí solo se ve como un icono chico. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6F5F6"/><stop offset="1" stop-color="#EDECEE"/></linearGradient>
+    <filter id="m" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="7.01" stdDeviation="9.02" flood-color="#000" flood-opacity="0.18"/></filter>
+    <filter id="o" x="-12%" y="-12%" width="124%" height="124%"><feDropShadow dx="0" dy="7.00" stdDeviation="11.00" flood-color="#000" flood-opacity="0.30"/></filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185.40" fill="url(#g)" filter="url(#o)"/>
+  <g transform="translate(161.80,199.88) scale(1.00200)" filter="url(#m)">
+    <rect x="218" y="0" width="263" height="261" rx="60" fill="#51789B"/>
+    <path d="M349.5 261V367 M90 367H609 M90 367V443 M349.5 367V443 M609 367V443" fill="none" stroke="#252A31" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="0" y="443" width="180" height="180" rx="50" fill="#22262D"/>
+    <rect x="259.5" y="443" width="180" height="180" rx="50" fill="#22262D"/>
+    <rect x="519" y="443" width="180" height="180" rx="50" fill="#22262D"/>
+  </g>
+</svg>
